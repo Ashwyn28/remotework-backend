@@ -9,9 +9,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 
 from . import classify, salary
@@ -93,7 +95,7 @@ def listing_entry(role: Role, company_id: str, today: str) -> dict:
     return {
         "id": role_id(role.source_id),
         "job_title": role.title[:255],
-        "description": shorten(role.description),
+        "description": shorten(" ".join(role.description.split())),
         "category": classify.work_type(role.title, role.department),
         "seniority": classify.seniority(role.title),
         # posted pay; estimated later in `build` for roles that state none
@@ -103,6 +105,7 @@ def listing_entry(role: Role, company_id: str, today: str) -> dict:
         "premium": False,
         "application_url": role.apply_url or role.url,
         "posted_at": role.posted_at.isoformat() if role.posted_at else None,
+        "posted_at_is_original": role.posted_at_is_original,
         # it is listed on the employer's own site right now, so it is open
         "verified_at": today,
         "company": company_id,
@@ -163,8 +166,17 @@ def build(store: Store, companies: list[dict] | None = None, now: datetime | Non
         entries[company["name"]] = company_entry(company, rank, logos.get(stem))
 
     listings: list[dict] = []
+    full_descriptions: dict[str, tuple[str, bytes]] = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for company, roles in pool.map(_fetch, companies):
+        company_iterator = iter(companies)
+        # Limit finished results waiting behind a slow careers site. Each source can
+        # return a large board, even if only a few listings are eligible in the UK.
+        pending = deque(pool.submit(_fetch, company) for company in islice(company_iterator, workers))
+        while pending:
+            company, roles = pending.popleft().result()
+            next_company = next(company_iterator, None)
+            if next_company is not None:
+                pending.append(pool.submit(_fetch, next_company))
             entry = entries[company["name"]]
             if roles is None:
                 listings += previous_by_company.get(entry["id"], [])
@@ -179,7 +191,15 @@ def build(store: Store, companies: list[dict] | None = None, now: datetime | Non
                 if not classify.is_engineering(role.title):
                     result.not_engineering += 1
                     continue
-                listings.append(listing_entry(role, entry["id"], today))
+                listing = listing_entry(role, entry["id"], today)
+                description = role.description.strip().encode()
+                if description:
+                    digest = hashlib.sha256(description).hexdigest()
+                    listing["description_digest"] = digest
+                    full_descriptions[listing["id"]] = (digest, description)
+                else:
+                    full_descriptions.pop(listing["id"], None)
+                listings.append(listing)
 
     # the same role can be listed twice by one company; keep one
     unique = list({listing["id"]: listing for listing in listings}.values())
@@ -196,6 +216,25 @@ def build(store: Store, companies: list[dict] | None = None, now: datetime | Non
             row["salary_estimated"] = False
     result.roles = len(unique)
     previous_ids = {row["id"] for rows in previous_by_company.values() for row in rows}
+    previous_digests = {
+        row["id"]: row.get("description_digest")
+        for rows in previous_by_company.values() for row in rows
+    }
+
+    def publish_description(item: tuple[str, tuple[str, bytes]]) -> None:
+        job_id, (digest, description) = item
+        if digest != previous_digests.get(job_id):
+            store.write(
+                f"data/job-details/{job_id}-{digest}.txt", description,
+                "text/plain; charset=utf-8", "public, max-age=31536000, immutable",
+            )
+
+    # Upload the referenced content before publishing the feed. Existing pages can keep
+    # using the previous digest if this run fails or their feed is still cached.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for _ in pool.map(publish_description, full_descriptions.items()):
+            pass
+
     board = {
         "version": FORMAT_VERSION,
         "generated_at": now.isoformat(),

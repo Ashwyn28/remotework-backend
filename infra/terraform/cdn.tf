@@ -118,6 +118,7 @@ locals {
   data_origin  = "data"
   api_origin   = "api"
   agent_origin = "agent"
+  pages_origin = "pages"
   # https://<id>.lambda-url.<region>.on.aws/ -> <id>.lambda-url.<region>.on.aws
   api_domain   = replace(replace(aws_lambda_function_url.api.function_url, "https://", ""), "/", "")
   agent_domain = replace(replace(aws_lambda_function_url.agent.function_url, "https://", ""), "/", "")
@@ -129,7 +130,7 @@ resource "aws_cloudfront_distribution" "site" {
   http_version        = "http2and3"
   comment             = "${var.project}: site, board data, accounts API and chat agent"
   aliases             = [var.domain_name]
-  default_root_object = "index.html"
+  default_root_object = var.serve_html ? null : "index.html"
   # Europe and North America edge locations only: the cheapest price class
   price_class = "PriceClass_100"
 
@@ -176,18 +177,56 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
-  # the app shell and its assets
+  dynamic "origin" {
+    for_each = var.serve_html ? [1] : []
+    content {
+      origin_id                = local.pages_origin
+      domain_name              = trimsuffix(trimprefix(aws_lambda_function_url.pages.function_url, "https://"), "/")
+      origin_access_control_id = aws_cloudfront_origin_access_control.pages.id
+
+      custom_origin_config {
+        http_port              = 80
+        https_port             = 443
+        origin_protocol_policy = "https-only"
+        origin_ssl_protocols   = ["TLSv1.2"]
+      }
+    }
+  }
+
+  # Site pages and sitemap use the renderer. During initial provisioning S3 still serves the app.
   default_cache_behavior {
-    target_origin_id           = local.site_origin
+    target_origin_id           = var.serve_html ? local.pages_origin : local.site_origin
     viewer_protocol_policy     = "redirect-to-https"
     allowed_methods            = ["GET", "HEAD"]
     cached_methods             = ["GET", "HEAD"]
     compress                   = true
-    cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
+    cache_policy_id            = var.serve_html ? aws_cloudfront_cache_policy.pages.id : data.aws_cloudfront_cache_policy.optimized.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
-    function_association {
-      event_type   = "viewer-request"
-      function_arn = aws_cloudfront_function.spa.arn
+
+    dynamic "function_association" {
+      for_each = var.serve_html ? [] : [1]
+      content {
+        event_type   = "viewer-request"
+        function_arn = aws_cloudfront_function.spa.arn
+      }
+    }
+  }
+
+  # Asset requests continue to use S3, including shared UI bundles and robots.txt.
+  dynamic "ordered_cache_behavior" {
+    for_each = var.serve_html ? [
+      "/_app/*", "/favicon.*", "/apple-touch-icon.png", "/icon-*.png",
+      "/robots.txt", "/site.webmanifest", "/svelte-welcome.*"
+    ] : []
+    content {
+      path_pattern               = ordered_cache_behavior.value
+      target_origin_id           = local.site_origin
+      viewer_protocol_policy     = "redirect-to-https"
+      allowed_methods            = ["GET", "HEAD"]
+      cached_methods             = ["GET", "HEAD"]
+      compress                   = true
+      cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
+      response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
     }
   }
 
