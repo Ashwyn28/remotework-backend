@@ -87,6 +87,21 @@ class BoardTests(unittest.TestCase):
         self.assertLessEqual(len(described["description"]), 500)
         self.assertEqual((estimated["salary"], estimated["salary_estimated"]), ("£85k – £110k", True))
 
+    def test_full_descriptions_are_versioned_separately_from_board_summaries(self):
+        description = ("Build reliable systems and diagnose production incidents. " * 15).strip()
+        self.build({"acme": [role(description=description)], "robo": []})
+        (listing,) = self.board()["listings"]
+        prefix = f'data/job-details/{listing["id"]}-'
+        original = prefix + listing["description_digest"] + ".txt"
+        self.assertEqual(self.store.read(original), description.encode())
+        self.assertLessEqual(len(listing["description"]), 500)
+
+        updated = description + "\n\nMentor other engineers."
+        self.build({"acme": [role(description=updated)], "robo": []})
+        (listing,) = self.board()["listings"]
+        self.assertEqual(self.store.read(prefix + listing["description_digest"] + ".txt"), updated.encode())
+        self.assertEqual(self.store.read(original), description.encode())
+
     def test_role_ids_are_stable_between_syncs(self):
         self.build({"acme": [role()], "robo": []})
         first = self.board()["listings"][0]["id"]

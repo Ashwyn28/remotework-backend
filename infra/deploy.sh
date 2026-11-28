@@ -2,7 +2,7 @@
 # Deploy orbbits job: package the Lambdas, apply Terraform, upload the site, run the first sync.
 #
 #   infra/deploy.sh            everything (Terraform shows its plan and asks before changing AWS)
-#   infra/deploy.sh site       only rebuild and upload the frontend
+#   infra/deploy.sh site       build and deploy frontend assets and the page renderer
 #
 # Needs: AWS credentials, Terraform, Python 3, Node. The frontend repo is expected beside this one
 # (../remotework) unless FRONTEND_DIR is set.
@@ -23,19 +23,30 @@ deploy_infra() {
   terraform -chdir="$TF_DIR" apply
 }
 
-deploy_site() {
+build_site() {
+  local package="$BACKEND_DIR/.local/build/pages.zip"
+  echo "==> Building the site"
+  (cd "$FRONTEND_DIR" && npm ci && npm run build)
+  mkdir -p "$(dirname "$package")"
+  (cd "$FRONTEND_DIR/.svelte-kit/lambda" &&
+    "$PYTHON" -m zipfile -c "$package" handler.mjs manifest.js package.json server shells)
+}
+
+upload_assets() {
+  local bucket="$1"
+  # Upload referenced bundles before changing the renderer. Older bundles remain available
+  # while edge caches and open browser tabs still refer to them.
+  aws s3 sync "$FRONTEND_DIR/build/_app/immutable" "s3://$bucket/_app/immutable" \
+    --cache-control "public, max-age=31536000, immutable"
+}
+
+upload_site() {
   local bucket distribution
   bucket="$(tf_output site_bucket)"
   distribution="$(tf_output distribution_id)"
+  upload_assets "$bucket"
 
-  echo "==> Building the site"
-  (cd "$FRONTEND_DIR" && npm ci && npm run build)
-
-  echo "==> Uploading to s3://$bucket"
-  # hashed asset files never change, so browsers may keep them for a year
-  aws s3 sync "$FRONTEND_DIR/build/_app/immutable" "s3://$bucket/_app/immutable" \
-    --cache-control "public, max-age=31536000, immutable"
-  # everything else (the app shell above all) is checked on every visit
+  echo "==> Uploading public site files to s3://$bucket"
   aws s3 sync "$FRONTEND_DIR/build" "s3://$bucket" --delete \
     --exclude "_app/immutable/*" --cache-control "no-cache"
 
@@ -56,11 +67,20 @@ first_sync() {
 }
 
 case "${1:-all}" in
-  site) deploy_site ;;
+  site)
+    build_site
+    upload_assets "$(tf_output site_bucket)"
+    terraform -chdir="$TF_DIR" apply -target=aws_lambda_function.pages
+    upload_site
+    ;;
   all)
+    build_site
+    if bucket="$(tf_output site_bucket 2>/dev/null)" && [ -n "$bucket" ]; then
+      upload_assets "$bucket"
+    fi
     deploy_infra
     first_sync
-    deploy_site
+    upload_site
     echo "==> Live at $(tf_output site_url)"
     ;;
   *) echo "usage: $0 [all|site]" >&2; exit 2 ;;

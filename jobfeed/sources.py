@@ -39,6 +39,7 @@ class Role:
     country: str
     salary: str
     description: str
+    posted_at_is_original: bool = True
 
 
 PAGE_DELAY = 1.0  # seconds between pages from the same site
@@ -84,8 +85,10 @@ def plain_text(markup: str) -> str:
     """Readable text from a job description, in full (the board shortens it with `shorten`)."""
     text = html.unescape(markup or "")
     text = re.sub(r"<(script|style)\b.*?</\1>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"</(?:p|div|li|h[1-6]|tr)\s*>|<br\s*/?>", "\n\n", text, flags=re.I)
     text = re.sub(r"<[^>]+>", " ", text)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+    paragraphs = (" ".join(line.split()) for line in html.unescape(text).splitlines())
+    return "\n\n".join(line for line in paragraphs if line)
 
 
 def shorten(text: str, limit: int = DESCRIPTION_LIMIT) -> str:
@@ -155,6 +158,7 @@ def fetch_greenhouse(board: str) -> list[Role]:
                 url=safe_url(job.get("absolute_url")),
                 apply_url=safe_url(job.get("absolute_url")),
                 posted_at=parse_time(job.get("first_published") or job.get("updated_at")),
+                posted_at_is_original=bool(parse_time(job.get("first_published"))),
                 workplace=workplace_from_text(location),
                 country="",
                 salary="",
