@@ -42,10 +42,15 @@ MU_PLACES = re.compile(
 MU_COUNTRIES = {"mauritius", "mu", "mus"}
 # the country itself, which no other country field can overrule
 MU_NAMED = re.compile(r"\b(mauritius|mauritian|[iî]le maurice)\b", re.I)
+# "Europe, the Middle East or Africa" goes on to include Mauritius
+_NOT_WIDER = (
+    r"(?!(?:\s|[,/&()]|\b(?:or|and|the|Middle East|Asia|Europe|UK|Americas|APAC)\b)*"
+    r"\b(?:Africa|EMEA|worldwide|anywhere)\b)"
+)
 # a remote job whose text says where its holder must live
 _ELSEWHERE = (
     r"(?:the )?(?:EU|European Union|EEA|UK|United Kingdom|US|U\.S\.|USA|United States|Europe|Canada|Americas)"
-    r"(?![\w])(?! (?:or|and) )(?: (?:region|time ?zones?))?"
+    r"(?![\w])(?! (?:or|and) )(?: (?:region|time ?zones?))?" + _NOT_WIDER
 )
 _MUST_LIVE = r"(?:located|based|resident|residing|reside|live|living) (?:in|within) "
 RESIDENCY = re.compile(

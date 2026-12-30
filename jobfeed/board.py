@@ -227,8 +227,13 @@ def build(
                 listings += previous_by_company.get(company_id, [])
                 result.kept.append(company["name"])
                 continue
+            # a site that names no work location: keep only ads from the named employing company
+            entity = company.get("hiring_entity", "")
             for role in roles:
                 if not role.title or not (role.apply_url or role.url):
+                    continue
+                if entity and entity not in " ".join(role.description.split()):
+                    result.skipped += 1
                     continue
                 open_to = classify.mauritius(role) if region is MU else ""
                 if not (open_to if region is MU else classify.is_uk(role)):

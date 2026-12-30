@@ -398,7 +398,11 @@ def _workday_detail(role: Role, base: str, public: str, region: Region, confirm:
         return None if confirm else role
     try:
         info = get_json(base + role.url.removeprefix(public))["jobPostingInfo"]
-    except (SourceError, KeyError, TypeError):
+    except (SourceError, KeyError, TypeError) as error:
+        # a role that only its own page can place must not vanish because the site is busy:
+        # fail the company, so that it keeps yesterday's roles
+        if confirm and isinstance(error, SourceError) and "404" not in str(error):
+            raise
         return None if confirm else role
     time.sleep(DETAIL_DELAY)
     where = info.get("jobRequisitionLocation") or {}
@@ -944,17 +948,36 @@ def _local_role(source_id: str, title: str, url: str, posted, markup: str, regio
     )
 
 
+def _closing_dates(page: str) -> dict:
+    """Job link -> closing date, read from an employer's page of openings."""
+    closing = {}
+    for block in get_text(page).split("job-offer-item-wrapper ")[1:]:
+        link = re.search(r'href="([^"]+)"', block)
+        found = re.search(r"Closing date:\s*([A-Z][a-z]+ \d{1,2}, \d{4})", block)
+        if link and found:
+            try:
+                closing[html.unescape(link.group(1))] = datetime.strptime(found.group(1), "%B %d, %Y").date()
+            except ValueError:
+                pass
+    if not closing:
+        raise SourceError(f"{page}: no closing dates found, the page may have changed shape")
+    return closing
+
+
 def fetch_jobrss(board: str, region: Region = MU) -> list[Role]:
     """The RSS feed of the openings on an employer's own site. board = "<host>:<path>",
     e.g. "www.mns.mu:jobs" reads https://www.mns.mu/jobs/feed/. Only for employers based
-    in the region. Very old postings are skipped.
+    in the region. Very old postings are skipped. The feed has no closing dates: for a site
+    whose page of openings gives them, board = "<host>:<path>:closing" drops expired roles.
 
     Checked 2026-12-30: robots.txt of www.mns.mu and rogerscapital.mu allows these feeds.
     """
     import xml.etree.ElementTree as ElementTree
     from email.utils import parsedate_to_datetime
 
-    host, path = board.split(":")
+    host, path, *flags = board.split(":")
+    closing = _closing_dates(f"https://{host}/{path}/") if "closing" in flags else {}
+    today = datetime.now(timezone.utc).date()
     cutoff = datetime.now(timezone.utc) - STALE_AFTER
     roles: dict[str, Role] = {}
     for page in range(1, 6):
@@ -984,7 +1007,7 @@ def fetch_jobrss(board: str, region: Region = MU) -> list[Role]:
         if len(items) < 10 or not current:
             break
         time.sleep(PAGE_DELAY)
-    return list(roles.values())
+    return [role for url, role in roles.items() if closing.get(url, today) >= today]
 
 
 FETCHERS = {
