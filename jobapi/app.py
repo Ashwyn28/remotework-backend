@@ -40,6 +40,9 @@ class Config:
     secure_cookies: bool = True
     # CloudFront adds this header; requests that arrive any other way are refused. Empty locally.
     origin_secret: str = ""
+    region: str = "uk"  # which places and company stages can be saved
+    # only the local dev server may set this: it tells the sign-in page to offer a test account
+    test_credentials: bool = False
 
 
 @dataclass
@@ -166,7 +169,10 @@ class App:
         return Response(404, {"error": "Not found"})
 
     def config_route(self, request: Request) -> Response:
-        response = Response(200, {"google_client_id": self.config.google_client_id})
+        body = {"google_client_id": self.config.google_client_id}
+        if self.config.test_credentials:
+            body["test_credentials"] = True
+        response = Response(200, body)
         if not request.cookies.get(CSRF_COOKIE):
             response.cookies.append(self._new_csrf())
         return response
@@ -223,7 +229,7 @@ class App:
             if not isinstance(body, dict):
                 raise validation.Invalid("expected an object")
             if "preferences" in body:
-                user["preferences"] = validation.preferences(body["preferences"])
+                user["preferences"] = validation.preferences(body["preferences"], self.config.region)
             if "tracked" in body:
                 user["tracked"] = validation.tracked(body["tracked"])
         except validation.Invalid as error:

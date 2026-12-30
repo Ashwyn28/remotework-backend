@@ -28,6 +28,7 @@ def _app() -> App:
         origin_secret=secret("ORIGIN_SECRET_PARAM"),
         site_origin=os.environ["SITE_ORIGIN"],
         secure_cookies=True,
+        region=os.environ.get("SITE_REGION", "uk"),
     )
     return App(config, DynamoStore(os.environ["USERS_TABLE"]))
 

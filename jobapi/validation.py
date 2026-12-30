@@ -7,6 +7,14 @@ JOB_ID = re.compile(r"^[0-9a-f]{1,16}$")
 PLACES = {"london", "uk", "remote"}
 SENIORITIES = {"junior", "mid", "senior", "staff", "manager"}
 STAGES = {"seed", "series-a", "series-b", "series-c-plus", "bootstrapped", "public"}
+# the places and company stages each edition of the site offers
+REGIONS = {
+    "uk": (PLACES, STAGES),
+    "mu": (
+        {"ebene", "port-louis", "moka", "plaines-wilhems", "north", "elsewhere", "remote"},
+        STAGES | {"private"},
+    ),
+}
 STATUSES = {"saved", "applied"}
 MAX_LIST = 30
 MAX_TRACKED = 2000
@@ -30,7 +38,8 @@ def _slugs(value, allowed=None):
     return out
 
 
-def preferences(value) -> dict:
+def preferences(value, region: str = "uk") -> dict:
+    places, stages = REGIONS[region]
     if not isinstance(value, dict):
         raise Invalid("preferences must be an object")
     salary = value.get("minSalary", 0)
@@ -38,10 +47,10 @@ def preferences(value) -> dict:
         raise Invalid("minSalary must be a whole number of thousands")
     return {
         "industries": _slugs(value.get("industries", [])),
-        "places": _slugs(value.get("places", []), PLACES),
+        "places": _slugs(value.get("places", []), places),
         "workTypes": _slugs(value.get("workTypes", [])),
         "seniorities": _slugs(value.get("seniorities", []), SENIORITIES),
-        "stages": _slugs(value.get("stages", []), STAGES),
+        "stages": _slugs(value.get("stages", []), stages),
         "minSalary": salary,
     }
 

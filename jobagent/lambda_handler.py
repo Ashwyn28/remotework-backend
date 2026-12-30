@@ -32,6 +32,7 @@ def _agent() -> Agent:
             per_ip_per_day=int(os.environ.get("LIMIT_PER_IP_PER_DAY", "200")),
             site_per_day=int(os.environ.get("LIMIT_SITE_PER_DAY", "4000")),
         ),
+        region=os.environ.get("SITE_REGION", "uk"),
     )
     return Agent(config, DynamoQuota(os.environ["QUOTA_TABLE"]), client=_claude())
 
