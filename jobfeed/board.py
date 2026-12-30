@@ -209,6 +209,7 @@ def build(
     if previous.get("version") == FORMAT_VERSION:
         for listing in previous.get("listings", []):
             previous_by_company.setdefault(listing["company"], []).append(listing)
+    previous_rows = {row["id"]: row for rows in previous_by_company.values() for row in rows}
 
     listings: list[dict] = []
     full_descriptions: dict[str, tuple[str, bytes]] = {}
@@ -253,6 +254,11 @@ def build(
                     full_descriptions[listing["id"]] = (digest, description)
                 else:
                     full_descriptions.pop(listing["id"], None)
+                    # a busy careers site can list a role without its text: keep the last text read
+                    before = previous_rows.get(listing["id"], {}) if region is MU else {}
+                    if before.get("description_digest"):
+                        listing["description"] = before["description"]
+                        listing["description_digest"] = before["description_digest"]
                 listings.append(listing)
 
     # the same role can be listed twice by one company; keep one
