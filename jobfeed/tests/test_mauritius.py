@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -118,6 +119,9 @@ class LocationTests(unittest.TestCase):
         for text in (
             "What you bring\n\nLocated in EU region", "You must be based in the UK.", "• Based in the United States",
             "Candidates need to be located within Europe to apply.",
+            "You must be based in the US (anywhere).", "Must be located in the UK, anywhere",
+            "You must be based in the UK / worldwide travel required",
+            "You must be based in the EU\n\nAfrica is our next market",
         ):
             with self.subTest(text=text):
                 self.assertEqual(classify.mauritius(role("Remote, EMEA", workplace="remote", description=text)), "")
@@ -250,8 +254,10 @@ class FetcherTests(unittest.TestCase):
 
     def test_workday_does_not_drop_a_role_when_the_site_is_busy(self):
         facets = {"facets": [{"facetParameter": "locations", "values": [{"descriptor": "Moka", "id": "moka"}]}]}
-        page = {"total": 1, "jobPostings": [{"title": "Software Engineer", "externalPath": "/job/Moka/A_1"}]}
-        for reply, expected in (("HTTP Error 429", SourceError), ("HTTP Error 404", None)):
+        path = "/job/Moka/Eng_640412WD"  # a job number with 404 in it is not a 404 reply
+        page = {"total": 1, "jobPostings": [{"title": "Software Engineer", "externalPath": path}]}
+        for status, expected in (("HTTP Error 429: Too Many Requests", SourceError), ("HTTP Error 404: Not Found", None)):
+            reply = f"https://x.wd3.myworkdayjobs.com/wday/cxs/x/Site{path}: {status}"
             with mock.patch.object(sources, "get_json", side_effect=[facets, page, SourceError(reply)]), \
                     mock.patch.object(sources.time, "sleep"):
                 if expected:
@@ -486,6 +492,22 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(rows[0]["description"], "Build things.")
         self.assertEqual(rows[1]["description_digest"], rows[0]["description_digest"])
         self.assertEqual(rows[1]["description"], "Build things.")
+
+    def test_a_role_listed_without_its_text_keeps_posted_pay_only_for_the_same_job(self):
+        for later, pay, text in (
+            ("Java Developer", "Rs 60k – Rs 80k", "Pay: MUR 60,000 - 80,000 per month."),
+            ("Network Engineer", "", ""),
+        ):
+            store = DirStore(tempfile.mkdtemp())
+            store.write("static/logos/local-co.png", b"png", "image/png", "")
+            first = role("Ebene", "Java Developer", description="Pay: MUR 60,000 - 80,000 per month.")
+            for found in (first, replace(first, title=later, description="")):
+                with mock.patch.object(board, "fetch", return_value=[found]):
+                    board.build(store, self.COMPANIES[:1], region=MU)
+            (row,) = json.loads(store.read(board.BOARD_KEY))["listings"]
+            with self.subTest(later=later):
+                self.assertEqual((row["salary"], row["description"]), (pay, text))
+                self.assertFalse(row["salary_estimated"])
 
     def test_a_remote_job_listed_twice_is_shown_once(self):
         result, data = self.build({
