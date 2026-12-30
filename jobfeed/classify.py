@@ -176,7 +176,12 @@ SENIORITY_RULES = [
 ]
 
 
-def seniority(title: str) -> str:
+FRENCH_JUNIOR = re.compile(r"\b(stagiaire|d[ée]butante?)\b", re.I)
+
+
+def seniority(title: str, region: Region = UK) -> str:
+    if region is MU and FRENCH_JUNIOR.search(title):
+        return "junior"
     for level, pattern in SENIORITY_RULES:
         if level == "senior" and PEOPLE_MANAGER.search(IC_MANAGER.sub("", title)):
             return "manager"  # "Senior Machine Learning Manager" manages people
@@ -221,6 +226,17 @@ BUILDER_TITLE = re.compile(
     r"\b(software|full[- ]?stack|\.net|java|back[- ]?end|front[- ]?end) (engineer|developer)\b|\(\w+ engineer\)",
     re.I,
 )
+
+
+def category(title: str, department: str = "", region: Region = UK) -> str:
+    """The kind of work. The Mauritius board has only "engineering" and "data"; "" there means
+    a design, marketing or sales job that merely mentions developers."""
+    found = work_type(title, department)
+    if region is not MU or found == "data":
+        return found
+    if found in ("design", "marketing", "sales") and not re.search(r"\bengineer(ing)?\b", title, re.I):
+        return ""
+    return "engineering"
 
 
 def is_engineering(title: str, region: Region = UK) -> bool:

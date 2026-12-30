@@ -74,6 +74,14 @@ class LocationTests(unittest.TestCase):
             self.assertFalse(classify.is_engineering(title, UK), title)
         self.assertFalse(classify.is_engineering("Manager - Cloud Consulting", MU))
 
+    def test_categories_are_engineering_or_data(self):
+        self.assertEqual(classify.category("Développeur Java", region=MU), "engineering")
+        self.assertEqual(classify.category("Data Engineer", region=MU), "data")
+        self.assertEqual(classify.category("Developer Relations Engineer", region=MU), "engineering")
+        self.assertEqual(classify.category("UX Designer - Developer experience", region=MU), "")
+        self.assertEqual(classify.category("Senior Developer Relations, Twitter Brand Rep", region=MU), "")
+        self.assertEqual(classify.seniority("Développeur stagiaire", MU), "junior")
+
     def test_french_titles_count_only_for_mauritius(self):
         for title in ("Développeur Java", "Ingénieur DevOps", "Développeuse Full Stack"):
             self.assertTrue(classify.is_engineering(title, MU), title)
@@ -259,6 +267,7 @@ class BoardTests(unittest.TestCase):
         })
 
         self.assertEqual((result.roles, result.skipped, result.not_engineering, result.local_not_engineering), (3, 1, 2, 1))
+        self.assertEqual(data["region"], "mu")
         rows = {row["job_title"]: row for row in data["listings"]}
         local = rows["Senior Software Engineer"]
         self.assertEqual((local["open_to"], local["region"]), ("local", "Ebene, Mauritius"))
@@ -271,7 +280,7 @@ class BoardTests(unittest.TestCase):
 
     def test_the_mauritius_office_is_listed_first(self):
         entry = board.listing_entry(role("Malaga, Spain; Ebene, Mauritius"), "x", "2026-12-30", MU, "local")
-        self.assertEqual(entry["region"], "Ebene, Mauritius; Malaga, Spain")
+        self.assertEqual(entry["region"], "Ebene, Mauritius")
 
     def test_the_uk_board_has_no_open_to_field(self):
         entry = board.listing_entry(role("London"), "x", "2026-12-30")
@@ -284,7 +293,9 @@ class CompanyListTests(unittest.TestCase):
         self.assertEqual(len({c["name"] for c in companies}), len(companies))
         for company in companies:
             self.assertNotEqual(company["ats"], "smartrecruiters", company["name"])
-            self.assertNotEqual(company["industry"], "magnificent-7", company["name"])
+            self.assertIn(company["industry"], {
+                "it-services", "fintech", "software-and-infrastructure", "telecoms", "ai", "consumer",
+                "health-and-life-sciences", "climate-and-energy"}, company["name"])
             self.assertTrue(company["ats"] == "link" or company["ats"] in sources.FETCHERS, company["name"])
         self.assertEqual(board.load_region_companies(UK), board.load_companies())
 

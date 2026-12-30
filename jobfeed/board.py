@@ -29,6 +29,11 @@ MU_COMPANIES_FILE = Path(__file__).with_name("companies_mu.json")
 # companies.json systems that can hold a role open to Mauritius. The rest ask for one country
 # (Apple, Amazon, Workday, Oracle) or their robots.txt refuses us (SmartRecruiters).
 REMOTE_SYSTEMS = {"greenhouse", "lever", "ashby", "workable", "recruitee", "personio"}
+# the Mauritius site has a shorter list of industries
+MU_INDUSTRY = {
+    "robotics-and-deep-tech": "software-and-infrastructure",
+    "defence-and-security": "software-and-infrastructure",
+}
 BOARD_KEY = "data/board.json"
 LOGO_PREFIX = "static/logos/"
 BOARD_CACHE = "public, max-age=300"  # five minutes: a fresh sync shows up quickly
@@ -75,7 +80,7 @@ def load_region_companies(region: Region) -> list[dict]:
     companies = load_companies(MU_COMPANIES_FILE)
     listed = {c["name"] for c in companies}
     companies += [
-        {**c, "remote_only": True}
+        {**c, "industry": MU_INDUSTRY.get(c["industry"], c["industry"]), "remote_only": True}
         for c in load_companies()
         if c["ats"] in REMOTE_SYSTEMS and c["industry"] != "magnificent-7" and c["name"] not in listed
     ]
@@ -115,8 +120,8 @@ def company_entry(company: dict, rank: int, logo: str | None) -> dict:
 def listing_entry(role: Role, company_id: str, today: str, region: Region = UK, open_to: str = "") -> dict:
     location = role.location
     if open_to == "local":
-        # a role also offered elsewhere lists its Mauritius office first
-        location = "; ".join(sorted(location.split("; "), key=lambda place: not classify.MU_PLACES.search(place)))
+        # a role also offered elsewhere shows only its Mauritius office
+        location = "; ".join(p for p in location.split("; ") if classify.MU_PLACES.search(p)) or location
         if "mauritius" not in location.lower():
             location = f"{location}, {region.country}" if location else region.country
     # "Rs" alone also means Indian or Pakistani rupees, so a remote role must say MUR
@@ -126,7 +131,7 @@ def listing_entry(role: Role, company_id: str, today: str, region: Region = UK, 
         "job_title": role.title[:255],
         "description": shorten(" ".join(role.description.split())),
         "category": classify.work_type(role.title, role.department),
-        "seniority": classify.seniority(role.title),
+        "seniority": classify.seniority(role.title, region),
         # posted pay; estimated later in `build` for roles that state none
         "salary": role.salary or salary.from_text(pay_text, region),
         "region": location[:255],
@@ -216,11 +221,13 @@ def build(
                 if not (open_to if region is MU else classify.is_uk(role)):
                     result.skipped += 1
                     continue
-                if not classify.is_engineering(role.title, region):
+                category = classify.category(role.title, role.department, region)
+                if not classify.is_engineering(role.title, region) or not category:
                     result.not_engineering += 1
                     result.local_not_engineering += open_to == "local"
                     continue
                 listing = listing_entry(role, company_id, today, region, open_to)
+                listing["category"] = category
                 description = role.description.strip().encode()
                 if description:
                     digest = hashlib.sha256(description).hexdigest()
@@ -282,6 +289,8 @@ def build(
 
     board = {
         "version": FORMAT_VERSION,
+        # only the Mauritius board says which it is; its site refuses a board that does not
+        **({} if region is UK else {"region": region.code}),
         "generated_at": now.isoformat(),
         "companies": list(entries.values()),
         "listings": unique,
