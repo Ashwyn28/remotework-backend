@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, StreamingRespon
 from starlette.routing import Route
 
 from .chat import Reply
-from .lambda_handler import _agent, viewer_ip
+from .lambda_handler import _agent, region_of, viewer_ip
 
 # stdout goes to CloudWatch; keep the per-turn token counts the buffered handler logged
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
@@ -24,7 +24,7 @@ NO_STORE = {"Cache-Control": "no-store"}
 async def chat(request: Request):
     headers = {name.lower(): value for name, value in request.headers.items()}
     body = await request.body()
-    agent = request.app.state.agent_factory()
+    agent = request.app.state.agent_factory(region_of(headers))
     client_ip = request.client.host if request.client else ""
     admitted = agent.admit(request.method, headers, body, viewer_ip(headers, client_ip))
     if isinstance(admitted, Reply):

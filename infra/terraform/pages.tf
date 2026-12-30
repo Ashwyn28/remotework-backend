@@ -27,7 +27,7 @@ resource "aws_iam_role_policy" "pages_logs" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-      Resource = "${aws_cloudwatch_log_group.pages.arn}:*"
+      Resource = ["${aws_cloudwatch_log_group.pages.arn}:*", "${aws_cloudwatch_log_group.pages_mu.arn}:*"]
     }]
   })
 }

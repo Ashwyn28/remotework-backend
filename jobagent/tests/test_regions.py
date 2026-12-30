@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from jobagent.chat import STREAMING_TOOLS, Agent, Config, MemoryQuota
+from jobagent import lambda_handler
+from jobagent.chat import STREAMING_TOOLS, Agent, Config, Limits, MemoryQuota
 from jobagent.prompt import SYSTEM, TOOLS, for_region
 
 from .test_chat import HELLO, ORIGIN, FakeClient, body
@@ -60,6 +61,39 @@ class RegionTest(unittest.TestCase):
     def test_unknown_region_is_refused(self):
         with self.assertRaises(KeyError):
             agent("fr")
+
+
+class SharedLambdaTest(unittest.TestCase):
+    def test_editions_have_separate_daily_counts(self):
+        quota = MemoryQuota()
+        uk, mu = (
+            Agent(Config(site_origin=ORIGIN, limits=Limits(9, 1), region=region), quota, FakeClient(), today=lambda: "d")
+            for region in ("uk", "mu")
+        )
+        self.assertEqual([ask(mu).status, ask(mu).status, ask(uk).status], [200, 429, 200])
+        self.assertEqual({key for key, _ in quota.counts}, {"site", "ip:ip", "mu:site", "mu:ip:ip"})
+
+    def test_the_header_picks_origin_limit_and_region(self):
+        ssm = mock.Mock()
+        ssm.get_parameter.return_value = {"Parameter": {"Value": "s"}}
+        boto3 = mock.Mock()
+        boto3.client.return_value = ssm
+        env = {
+            "ORIGIN_SECRET_PARAM": "b", "QUOTA_TABLE": "q", "SITE_ORIGIN": "https://uk", "SITE_ORIGIN_MU": "https://mu",
+            "LIMIT_SITE_PER_DAY": "1000", "LIMIT_SITE_PER_DAY_MU": "500",
+        }
+        lambda_handler._agent.cache_clear()
+        self.addCleanup(lambda_handler._agent.cache_clear)
+        with mock.patch.dict(sys.modules, {"boto3": boto3}), mock.patch.dict(os.environ, env), \
+                mock.patch.object(lambda_handler, "_claude"):
+            found = [
+                lambda_handler._agent(lambda_handler.region_of(headers)).config
+                for headers in ({}, {"x-site-region": "mu"}, {"x-site-region": "fr"})
+            ]
+        self.assertEqual(
+            [(c.region, c.site_origin, c.limits.site_per_day) for c in found],
+            [("uk", "https://uk", 1000), ("mu", "https://mu", 500), ("uk", "https://uk", 1000)],
+        )
 
 
 class NotSetUpTest(unittest.TestCase):

@@ -187,6 +187,8 @@ class Agent:
         self._client = client
         self.system, self.tools = for_region(config.region)
         self.streaming_tools = STREAMING_TOOLS if self.tools is TOOLS else _streaming(self.tools)
+        # each edition counts against its own daily limits
+        self._quota_prefix = "" if config.region == "uk" else f"{config.region}:"
         self._today = today or (lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d"))
 
     @property
@@ -232,9 +234,9 @@ class Agent:
             return Reply(400, {"error": str(error)})
 
         day = self._today()
-        if not self.quota.take(f"ip:{ip}", self.config.limits.per_ip_per_day, day):
+        if not self.quota.take(f"{self._quota_prefix}ip:{ip}", self.config.limits.per_ip_per_day, day):
             return Reply(429, {"error": "daily limit reached", "scope": "you"})
-        if not self.quota.take("site", self.config.limits.site_per_day, day):
+        if not self.quota.take(f"{self._quota_prefix}site", self.config.limits.site_per_day, day):
             return Reply(429, {"error": "daily limit reached", "scope": "site"})
         return messages
 

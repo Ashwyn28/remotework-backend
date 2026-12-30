@@ -10,7 +10,7 @@ from unittest import mock
 from jobapi import lambda_handler, validation
 from jobapi.devserver import build_server
 
-from .test_app import PREFERENCES, Browser, make_app
+from .test_app import CLAIMS, PREFERENCES, Browser, FakeTable, make_app
 
 SITE = "http://localhost:3001"
 MU = {**PREFERENCES, "places": ["ebene", "plaines-wilhems", "remote"], "stages": ["private"], "minSalary": 60}
@@ -77,6 +77,61 @@ class DevServerTest(unittest.TestCase):
         self.assertEqual((status, reply["error"]), (503, "the assistant is not set up here"))
 
 
+class EditionsShareOneLambdaTest(unittest.TestCase):
+    UK = "https://uk.example.com"
+    MU = "https://mu.example.com"
+
+    def setUp(self):
+        self.table = FakeTable()
+        ssm = mock.Mock()
+        ssm.get_parameter.return_value = {"Parameter": {"Value": "s" * 40}}
+        boto3 = mock.Mock()
+        boto3.client.return_value = ssm
+        boto3.resource.return_value.Table.return_value = self.table
+        env = {
+            "SESSION_SECRET_PARAM": "a", "ORIGIN_SECRET_PARAM": "b", "GOOGLE_CLIENT_ID": "id",
+            "SITE_ORIGIN": self.UK, "SITE_ORIGIN_MU": self.MU, "USERS_TABLE": "users",
+        }
+        lambda_handler._app.cache_clear()
+        self.addCleanup(lambda_handler._app.cache_clear)
+        for patch in (mock.patch.dict(sys.modules, {"boto3": boto3}), mock.patch.dict(os.environ, env)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        for region in ("uk", "mu"):
+            lambda_handler._app(region).verify_google = lambda credential, client_id: CLAIMS
+
+    def call(self, region, method, path, origin, body=None, cookies=()):
+        headers = {"X-Origin-Verify": "s" * 40, "X-CSRFToken": "t", "Origin": origin}
+        if region:
+            headers["X-Site-Region"] = region
+        return lambda_handler.handler({
+            "rawPath": path, "requestContext": {"http": {"method": method}}, "headers": headers,
+            "cookies": ["csrftoken=t", *cookies], "body": json.dumps(body or {}),
+        }, None)
+
+    def sign_in(self, region, origin):
+        result = self.call(region, "POST", "/api/auth/google/", origin, {"credential": "x"})
+        self.assertEqual(result["statusCode"], 200, result["body"])
+        return [c.split(";")[0] for c in result["cookies"] if c.startswith("session=")]
+
+    def test_the_same_person_has_separate_accounts(self):
+        uk, mu = self.sign_in(None, self.UK), self.sign_in("mu", self.MU)
+        self.assertEqual(self.call(None, "PUT", "/api/me/", self.UK, {"preferences": PREFERENCES}, uk)["statusCode"], 200)
+        self.assertEqual(self.call("mu", "PUT", "/api/me/", self.MU, {"preferences": MU}, mu)["statusCode"], 200)
+        self.assertEqual(set(self.table.items), {CLAIMS["sub"], "mu#" + CLAIMS["sub"]})
+        me = json.loads(self.call(None, "GET", "/api/me/", self.UK, cookies=uk)["body"])
+        self.assertEqual(me["preferences"]["places"], PREFERENCES["places"])
+        me = json.loads(self.call("mu", "GET", "/api/me/", self.MU, cookies=mu)["body"])
+        self.assertEqual(me["preferences"]["places"], MU["places"])
+        self.assertEqual(self.call("mu", "DELETE", "/api/me/", self.MU, cookies=mu)["statusCode"], 200)
+        self.assertEqual(set(self.table.items), {CLAIMS["sub"]})
+
+    def test_each_edition_accepts_only_its_own_origin(self):
+        for region, origin in (("mu", self.UK), ("uk", self.MU), (None, self.MU), ("fr", self.MU)):
+            result = self.call(region, "POST", "/api/auth/google/", origin, {"credential": "x"})
+            self.assertEqual(result["statusCode"], 403, (region, origin))
+
+
 class LambdaNeverAcceptsTestCredentialsTest(unittest.TestCase):
     def test_no_flag_and_no_test_sign_in(self):
         ssm = mock.Mock()
@@ -85,13 +140,13 @@ class LambdaNeverAcceptsTestCredentialsTest(unittest.TestCase):
         boto3.client.return_value = ssm
         env = {
             "SESSION_SECRET_PARAM": "a", "ORIGIN_SECRET_PARAM": "b", "GOOGLE_CLIENT_ID": "id",
-            "SITE_ORIGIN": SITE, "USERS_TABLE": "users", "SITE_REGION": "mu",
+            "SITE_ORIGIN": "https://uk.example.com", "SITE_ORIGIN_MU": SITE, "USERS_TABLE": "users",
             "ACCEPT_TEST_CREDENTIALS": "1",
         }
         lambda_handler._app.cache_clear()
         self.addCleanup(lambda_handler._app.cache_clear)
         with mock.patch.dict(sys.modules, {"boto3": boto3}), mock.patch.dict(os.environ, env):
-            app = lambda_handler._app()
+            app = lambda_handler._app("mu")
         self.assertEqual(app.config.region, "mu")
         self.assertFalse(app.config.test_credentials)
         browser = Browser(app, origin=SITE, origin_secret="s" * 40)

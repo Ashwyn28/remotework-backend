@@ -80,6 +80,7 @@ resource "aws_lambda_function" "agent" {
       AWS_LWA_READINESS_CHECK_PATH = "/"
       PORT                         = "8080"
       SITE_ORIGIN                  = "https://${var.domain_name}"
+      SITE_ORIGIN_MU               = "https://${var.mu_domain_name}"
       QUOTA_TABLE                  = aws_dynamodb_table.agent_quota.name
       # identifiers from the Claude Console's workload identity setup; none of them is secret
       ANTHROPIC_ORGANIZATION_ID    = var.anthropic_organization_id
@@ -89,6 +90,7 @@ resource "aws_lambda_function" "agent" {
       ORIGIN_SECRET_PARAM          = aws_ssm_parameter.origin_secret.name
       LIMIT_PER_IP_PER_DAY         = tostring(var.agent_limit_per_ip_per_day)
       LIMIT_SITE_PER_DAY           = tostring(var.agent_limit_site_per_day)
+      LIMIT_SITE_PER_DAY_MU        = tostring(var.mu_agent_limit_site_per_day)
     }
   }
 

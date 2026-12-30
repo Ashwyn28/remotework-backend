@@ -23,6 +23,16 @@
 Expected cost at low traffic: well under $1/month (CloudFront, Lambda and DynamoDB free
 allowances), plus the existing Route 53 zone.
 
+## Editions
+
+The UK board is `jobs.orbbits.io`; the Mauritius board is `mu.orbbits.io` (`infra/terraform/mauritius.tf`).
+
+- **Own:** CloudFront distribution, site bucket, page renderer, daily schedule (06:00 Mauritius time)
+  and agent limit (`mu_agent_limit_site_per_day`).
+- **Shared:** the sync, API and agent Lambdas, the data bucket and both tables. The schedule passes
+  `{"region": "mu"}` to the sync, which writes under `mu/`. Each distribution sets `X-Site-Region` on
+  requests to the API and agent; Mauritius accounts and counters have an `mu` key prefix.
+
 ## Deploy
 
 ```sh
@@ -30,7 +40,7 @@ infra/deploy.sh          # package, terraform apply (asks first), first sync, up
 infra/deploy.sh site     # frontend only
 ```
 
-After the first deploy, add `https://jobs.orbbits.io` to the Google OAuth client's
+After the first deploy, add `https://jobs.orbbits.io` and `https://mu.orbbits.io` to the Google OAuth client's
 **Authorised JavaScript origins**, or the sign-in button will not load.
 
 ### Chat agent (`/api/agent/`)
@@ -76,7 +86,8 @@ python -m unittest discover -s jobagent/tests -t .
 
 ## Operations
 
-- Run a sync now: `aws lambda invoke --function-name orbbits-job-sync /dev/stdout`
+- Run a sync now: `aws lambda invoke --function-name orbbits-job-sync /dev/stdout`. For Mauritius add
+  `--cli-binary-format raw-in-base64-out --payload '{"region":"mu"}' --cli-read-timeout 910`.
 - Roll back a bad board: restore the previous version of `data/board.json` in the data bucket
   (versions are kept for 30 days).
 - Accounts table has deletion protection and point-in-time recovery (35 days).

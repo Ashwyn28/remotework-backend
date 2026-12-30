@@ -12,9 +12,21 @@ from .store import DynamoStore
 
 logging.getLogger().setLevel(logging.INFO)
 
+# Each CloudFront distribution names its edition in this header, replacing anything the viewer sent.
+REGION_HEADER = "x-site-region"
 
-@lru_cache(maxsize=1)
-def _app() -> App:
+
+def region_of(headers: dict[str, str]) -> str:
+    return "mu" if headers.get(REGION_HEADER) == "mu" else "uk"
+
+
+def site_origin(region: str) -> str:
+    return os.environ["SITE_ORIGIN_MU" if region == "mu" else "SITE_ORIGIN"]
+
+
+
+@lru_cache(maxsize=None)
+def _app(region: str = "uk") -> App:
     import boto3
 
     ssm = boto3.client("ssm")
@@ -26,11 +38,13 @@ def _app() -> App:
         google_client_id=os.environ["GOOGLE_CLIENT_ID"],
         session_secret=secret("SESSION_SECRET_PARAM"),
         origin_secret=secret("ORIGIN_SECRET_PARAM"),
-        site_origin=os.environ["SITE_ORIGIN"],
+        site_origin=site_origin(region),
         secure_cookies=True,
-        region=os.environ.get("SITE_REGION", "uk"),
+        region=region,
     )
-    return App(config, DynamoStore(os.environ["USERS_TABLE"]))
+    # one table, separate accounts: the editions accept different answers and have different roles
+    prefix = "" if region == "uk" else f"{region}#"
+    return App(config, DynamoStore(os.environ["USERS_TABLE"], prefix=prefix))
 
 
 def to_request(event: dict) -> Request:
@@ -48,7 +62,8 @@ def to_request(event: dict) -> Request:
 
 
 def handler(event, context, app: App | None = None):
-    response = (app or _app()).handle(to_request(event))
+    request = to_request(event)
+    response = (app or _app(region_of(request.headers))).handle(request)
     return {
         "statusCode": response.status,
         "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
