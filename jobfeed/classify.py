@@ -40,6 +40,19 @@ MU_PLACES = re.compile(
     re.I,
 )
 MU_COUNTRIES = {"mauritius", "mu", "mus"}
+# the country itself, which no other country field can overrule
+MU_NAMED = re.compile(r"\b(mauritius|mauritian|[iî]le maurice)\b", re.I)
+# a remote job whose text says where its holder must live
+_ELSEWHERE = (
+    r"(?:the )?(?:EU|European Union|EEA|UK|United Kingdom|US|U\.S\.|USA|United States|Europe|Canada|Americas)"
+    r"(?![\w])(?! (?:or|and) )(?: (?:region|time ?zones?))?"
+)
+_MUST_LIVE = r"(?:located|based|resident|residing|reside|live|living) (?:in|within) "
+RESIDENCY = re.compile(
+    rf"\b(?:must|need to|needs to|required to|have to|should|you are|you're|you’re) (?:be )?(?:currently )?{_MUST_LIVE}{_ELSEWHERE}"
+    rf"|^[^\w\n]*{_MUST_LIVE}{_ELSEWHERE}[^\w\n]*$",
+    re.I | re.M,
+)
 # remote roles someone in Mauritius can do: the location must say so
 WORLD_WORDS = re.compile(r"\b(worldwide|world[- ]wide|global(ly)?|anywhere)\b", re.I)
 OPEN_WORDS = re.compile(r"\b(worldwide|world[- ]wide|global(ly)?|anywhere|emea|africa)\b", re.I)
@@ -79,13 +92,12 @@ def _open_to_remote(role: Role) -> bool:
 def mauritius(role: Role) -> str:
     """"local" for a job in Mauritius, "remote" for a remote one open to people there, else ""."""
     country = role.country.strip().lower()
-    if country in MU_COUNTRIES:
+    if country in MU_COUNTRIES or MU_NAMED.search(role.location):
         return "local"
-    place = MU_PLACES.search(role.location)
-    # a town name is overruled by a site saying the role is in another country
-    if place and (not country or place.group(1).lower() in ("mauritius", "mauritian")):
+    # a town name alone is overruled by a site saying the role is in another country
+    if not country and MU_PLACES.search(role.location):
         return "local"
-    return "remote" if _open_to_remote(role) else ""
+    return "remote" if _open_to_remote(role) and not RESIDENCY.search(role.description) else ""
 
 
 def arrangement(role: Role) -> str:

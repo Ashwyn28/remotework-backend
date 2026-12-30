@@ -279,9 +279,9 @@ def build(
         elif row.get("salary_estimated") or not row["salary"]:
             row["salary"] = salary.estimate(
                 row["seniority"], row["category"], row["company"], industry.get(row["company"], ""), row["region"],
-                market=region,
+                market=region, title=row["job_title"],
             )
-            row["salary_estimated"] = True
+            row["salary_estimated"] = bool(row["salary"])
         else:
             row["salary_estimated"] = False
     result.roles = len(unique)

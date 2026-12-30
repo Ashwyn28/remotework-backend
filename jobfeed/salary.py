@@ -112,7 +112,8 @@ def _round5(value: float) -> int:
 
 MUR_LOW, MUR_HIGH = 10_000, 600_000  # plausible monthly base pay
 
-_NUMBER = r"(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s?([kK]\b)?"
+# "60,000", "60 000", "60000" or "60k"
+_NUMBER = r"(\d{1,3}(?:(?:,|[ \u00a0\u202f])\d{3}(?!\d))+|\d+(?:\.\d+)?)\s?([kK]\b)?"
 _CURRENCY = r"(?:\bRs\.?|\bMUR)"
 _TO = r"\s*(?:-|–|—|to|and)\s*"
 _MUR_RANGES = (
@@ -122,8 +123,18 @@ _MUR_RANGES = (
 _MUR_SINGLE = re.compile(_CURRENCY + r"\s?" + _NUMBER)
 _YEARLY = re.compile(r"\b(per annum|per year|a year|yearly|annual(ly)?|p\.a\.?|/ ?year)", re.I)
 _OTHER_PERIOD = re.compile(r"\b(per|a) (day|hour|week)\b|\b(daily|hourly|weekly)\b|/ ?(day|hour|hr)\b", re.I)
-_MUR_PAY_WORDS = re.compile(r"\b(salary|basic|remuneration|pay)\b", re.I)
-_NOT_SALARY = re.compile(r"\b(allowance|bonus|refund|voucher|insurance)\b", re.I)
+_MONTHLY = re.compile(r"\b(per month|a month|monthly|p\.m\b)|/ ?month", re.I)
+_MUR_PAY_WORDS = re.compile(r"\b(salary|basic|remuneration|pay|wage)\b", re.I)
+_NOT_SALARY = re.compile(r"\b(allowance|bonus|refund|voucher|insurance|budget|loan|cover)\b", re.I)
+# "Rs 20,000 transport allowance": the words after the figure say what it is
+_NOT_SALARY_AFTER = re.compile(
+    r"^\s*(?:(?:per month|monthly)\s+)?(?:(?:transport|performance|petrol|travel|meal)\s+)?"
+    r"(allowance|bonus|refund|voucher|insurance|budget|loan|cover)\b",
+    re.I,
+)
+# these say nothing about the period of the pay
+_ANNUAL_OTHER = re.compile(r"\bannual(ly)? (leave|bonus|review|increment)s?\b", re.I)
+_CLAUSE_END = re.compile(r"[.!?;](?=\s)|[;\n]")
 
 
 def rupees(low: float, high: float | None = None) -> str:
@@ -145,61 +156,94 @@ def rupees_from_range(low, high, interval: str = "") -> str:
     return rupees(*values)
 
 
+def _last(pattern: re.Pattern, value: str) -> int:
+    return max((found.start() for found in pattern.finditer(value)), default=-1)
+
+
 def _monthly(description: str, match: re.Match, values: list[float]) -> str:
-    """The figures as monthly pay, reading the period from the words around them."""
-    if _NOT_PAY.match(description[match.end() :]):
+    """The figures as monthly pay. The words in the same clause must say they are pay (a pay
+    word or a period, or the figures stand alone on their line) and nothing else."""
+    tail = description[match.end() : match.end() + 40]
+    if _NOT_PAY.match(tail) or _NOT_SALARY_AFTER.match(tail):
         return ""
-    after = re.split(r"[.\n](?:\s|$)", description[match.end() : match.end() + 30])[0]
-    around = description[max(0, match.start() - 40) : match.start()] + " " + after
-    if _OTHER_PERIOD.search(around):
+    before = _ANNUAL_OTHER.sub(" ", _CLAUSE_END.split(description[max(0, match.start() - 60) : match.start()])[-1])
+    after = _ANNUAL_OTHER.sub(" ", _CLAUSE_END.split(tail[:30])[0])
+    around = before + " " + after
+    if _OTHER_PERIOD.search(around) or _last(_NOT_SALARY, before) > _last(_MUR_PAY_WORDS, before):
         return ""
-    if _YEARLY.search(around) and not re.search(r"month", after, re.I):
+    line_start = description.rfind("\n", 0, match.start()) + 1
+    line_end = description.find("\n", match.end())
+    rest = description[line_start : match.start()] + description[match.end() : len(description) if line_end < 0 else line_end]
+    stands_alone = not rest.strip(" \t:-–—•*()")
+    if not (stands_alone or _MUR_PAY_WORDS.search(before) or _MONTHLY.search(around) or _YEARLY.search(around)):
+        return ""
+    if _YEARLY.search(around) and not _MONTHLY.search(after):
         values = [v / 12 for v in values]
     if not all(MUR_LOW <= v <= MUR_HIGH for v in values) or values != sorted(values):
         return ""
     return rupees(*values)
 
 
+def _amount(number: str, k: str | None) -> float:
+    return _pounds(re.sub(r"\s", "", number), k)
+
+
 def _rupees_from_text(description: str) -> str:
     for pattern in _MUR_RANGES:
         for match in pattern.finditer(description):
-            low = _pounds(match.group(1), match.group(2) or match.group(4))
-            high = _pounds(match.group(3), match.group(4))
+            low = _amount(match.group(1), match.group(2) or match.group(4))
+            high = _amount(match.group(3), match.group(4))
             found = _monthly(description, match, [low, high])
             if found:
                 return found
     for match in _MUR_SINGLE.finditer(description):
-        before = description[max(0, match.start() - 50) : match.start()]
-        if not _MUR_PAY_WORDS.search(before) or _NOT_SALARY.search(before):
+        before = _CLAUSE_END.split(description[max(0, match.start() - 50) : match.start()])[-1]
+        if not _MUR_PAY_WORDS.search(before):
             continue
-        found = _monthly(description, match, [_pounds(match.group(1), match.group(2))])
+        found = _monthly(description, match, [_amount(match.group(1), match.group(2))])
         if found:
             return found
     return ""
 
 
-# Cautious monthly basic pay for an engineering role in Mauritius, in thousands of rupees.
-# Sources disagree widely (checked December 2026): Nucamp's 2026 guide gives junior 30-38k,
-# mid 65-95k and senior/lead 120-180k; HelloPEBL gives mid 60-90k; Payscale is much lower
-# (senior average about 45k); a 2026 posting for "Software Developer III" offered 51-75k.
-# These bands sit between them: below the guides' figures, at or above the real posting.
+# Monthly pay in Mauritius, in thousands of rupees, taken from published guides (each page
+# read 2026-12-30). Only levels a guide covers are estimated; there is none for managers, so
+# those roles show no pay. The guides are general market figures, not employer data.
+#
+# jobs.mu, "Salary Guide Mauritius 2026", the lower and more detailed of the two:
+#   https://www.jobs.mu/advice/salary-guide-mauritius-2026-what-you-should-be-earning-by-industry/
+#   "Junior Developer 25,000 - 40,000", "Mid-Level Developer 45,000 - 70,000",
+#   "Senior Developer / Architect 80,000 - 150,000+", "IT Support / Systems Administrator
+#   20,000 - 40,000"
+# Nucamp's 2026 article puts developers higher (junior 30-38k, mid 65-95k, senior/lead 120-180k):
+#   https://www.nucamp.co/blog/cost-of-living-vs-tech-salaries-in-mauritius-in-2026-can-you-actually-afford-it
 BASE_MU = {
-    "junior": (25, 35),
-    "mid": (40, 60),
-    "senior": (65, 90),
-    "staff": (90, 130),
-    "manager": (100, 150),
+    "junior": (25, 40),
+    "mid": (45, 70),
+    "senior": (80, 150),
+    "staff": (80, 150),  # leads and architects: the "Senior Developer / Architect" line
 }
+# support and administration pay less than development (jobs.mu, the line quoted above)
+IT_SUPPORT_MU = (20, 40)
+IT_SUPPORT_TITLE = re.compile(
+    r"\b(IT (support|officer|technician|help ?desk|operations)|help ?desk|(systems?|network) (administrator|operator)|"
+    r"microsoft 365 administrator|technicien informatique)\b|\badministrat(eur|rice) (syst|r[ée]seau)",
+    re.I,
+)
 
 
 def estimate(
-    seniority: str, category: str, company: str, industry: str, region: str, market: Region = UK
+    seniority: str, category: str, company: str, industry: str, region: str, market: Region = UK,
+    title: str = "",
 ) -> str:
-    """A typical range for the role, e.g. '£80k – £105k' (rupees a month for Mauritius)."""
+    """A typical range for the role, e.g. '£80k – £105k' (rupees a month for Mauritius), or
+    '' where there is no published figure for it."""
     if market is MU:
         # no employer or industry adjustment: there is no evidence to base one on
-        low, high = BASE_MU.get(seniority, BASE_MU["mid"])
-        return rupees(low * 1000, high * 1000)
+        band = BASE_MU.get(seniority)
+        if band and seniority in ("junior", "mid", "senior") and IT_SUPPORT_TITLE.search(title):
+            band = IT_SUPPORT_MU
+        return rupees(band[0] * 1000, band[1] * 1000) if band else ""
     low, high = BASE.get(seniority, BASE["mid"])
     factor = _company_factor(company, industry) * _place_factor(region)
     if category not in ("engineering", "data"):

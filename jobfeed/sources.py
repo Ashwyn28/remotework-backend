@@ -724,7 +724,8 @@ def fetch_successfactors(board: str, region: Region = UK) -> list[Role]:
     for page in range(MAX_PAGES):
         markup = get_text(f"{base}/search/?q=&locationsearch={quote(region.country)}&startrow={page * SUCCESSFACTORS_PAGE}")
         rows = markup.split('<tr class="data-row')[1:]
-        if not page and not rows and "jobTitle" not in markup and "search" not in markup.lower():
+        # an empty result is real only when the site's own "no open positions" box says so
+        if not page and not rows and 'id="noresults"' not in markup:
             raise SourceError(f"{base}: search page has changed shape")
         before = len(links)
         for row in rows:

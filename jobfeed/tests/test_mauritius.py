@@ -102,6 +102,25 @@ class LocationTests(unittest.TestCase):
                 self.assertFalse(classify.is_engineering(title, MU, local=True))
         self.assertFalse(classify.is_engineering("Network Administrator", MU))  # not for remote roles
 
+    def test_naming_mauritius_beats_another_country(self):
+        self.assert_all("local", "London; Port Louis, Mauritius", "Mauritius; London", "Ebene, Mauritius",
+                        country="United Kingdom")
+        self.assert_all("", "Ebene", "Port Louis", country="FR")
+
+    def test_remote_roles_that_say_where_you_must_live(self):
+        for text in (
+            "What you bring\n\nLocated in EU region", "You must be based in the UK.", "• Based in the United States",
+            "Candidates need to be located within Europe to apply.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(classify.mauritius(role("Remote, EMEA", workplace="remote", description=text)), "")
+        for text in (
+            "This is a remote role based in the EMEA region", "Our company is based in the UK and hires everywhere.",
+            "You must be located in the EU or EMEA.", "You must be based in Europe or Africa.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(classify.mauritius(role("Home based - EMEA", description=text)), "remote")
+
     def test_french_titles_count_only_for_mauritius(self):
         for title in ("Développeur Java", "Ingénieur DevOps", "Développeuse Full Stack"):
             self.assertTrue(classify.is_engineering(title, MU), title)
@@ -137,16 +156,49 @@ class SalaryTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.read(text), "")
 
+    def test_ranges_that_are_not_pay(self):
+        for text in (
+            "Medical insurance cover of Rs 100,000 to Rs 500,000",
+            "Performance bonus: Rs 20,000 to Rs 50,000",
+            "Transport allowance Rs 10,000 - Rs 15,000 per month",
+            "Rs 10,000 - Rs 15,000 transport allowance",
+            "Manage a budget of Rs 200,000 - Rs 500,000",
+            "Loan facility of Rs 100,000 to Rs 300,000",
+            "We process Rs 100,000 to Rs 300,000 of orders",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.read(text), "")
+        self.assertEqual(self.read("Salary: Rs 50,000 - Rs 70,000 plus bonus"), "Rs 50k – Rs 70k")
+
+    def test_other_annual_things_do_not_make_pay_yearly(self):
+        self.assertEqual(self.read("22 days annual leave. Salary: Rs 150,000"), "Rs 150k")
+        self.assertEqual(self.read("Annual leave; basic salary Rs 240,000 plus benefits"), "Rs 240k")
+        self.assertEqual(self.read("Salary Rs 60,000 to Rs 80,000 with annual bonus"), "Rs 60k – Rs 80k")
+        self.assertEqual(self.read("Annual salary of Rs 900,000"), "Rs 75k")
+
+    def test_spaces_between_thousands(self):
+        self.assertEqual(self.read("Rs 60 000 - Rs 80 000"), "Rs 60k – Rs 80k")
+
     def test_structured_pay(self):
         self.assertEqual(sources.salary_text(60000, 90000, "MUR", "month", MU), "Rs 60k – Rs 90k")
         self.assertEqual(sources.salary_text(720000, 1080000, "MUR", "per-year-salary", MU), "Rs 60k – Rs 90k")
         self.assertEqual(sources.salary_text(60000, 90000, "GBP", "year", MU), "")
         self.assertEqual(sources.salary_text(100, 200, "MUR", "hour", MU), "")
 
-    def test_estimates_are_in_rupees_and_scale_with_level(self):
-        bands = [salary.estimate(level, "engineering", "x", "ai", "Ebene", market=MU)
-                 for level in ("junior", "mid", "senior")]
-        self.assertEqual(bands, ["Rs 25k – Rs 35k", "Rs 40k – Rs 60k", "Rs 65k – Rs 90k"])
+    def estimate(self, level, title=""):
+        return salary.estimate(level, "engineering", "x", "ai", "Ebene", market=MU, title=title)
+
+    def test_estimates_follow_the_published_guide(self):
+        self.assertEqual(
+            [self.estimate(level) for level in ("junior", "mid", "senior", "staff")],
+            ["Rs 25k – Rs 40k", "Rs 45k – Rs 70k", "Rs 80k – Rs 150k", "Rs 80k – Rs 150k"],
+        )
+        self.assertEqual(self.estimate("mid", "IT Helpdesk Technician"), "Rs 20k – Rs 40k")
+        self.assertEqual(self.estimate("mid", "System Administrator"), "Rs 20k – Rs 40k")
+
+    def test_no_published_figure_means_no_estimate(self):
+        self.assertEqual(self.estimate("manager"), "")
+        self.assertEqual(self.estimate(""), "")
 
 
 class FetcherTests(unittest.TestCase):
@@ -249,6 +301,17 @@ class TeamtailorTests(unittest.TestCase):
         self.assertEqual(classify.mauritius(found), "local")
 
 
+class ChangedPageTests(unittest.TestCase):
+    def test_successfactors_tells_no_results_from_a_new_layout(self):
+        changed = "<html><title>Search results</title><div class='new-card'>Engineer</div></html>"
+        with mock.patch.object(sources, "get_text", return_value=changed):
+            with self.assertRaises(SourceError):
+                sources.fetch("successfactors", "careers.ey.com:ey", MU)
+        empty = '<div id="noresults">There are currently no open positions matching "Mauritius".</div>'
+        with mock.patch.object(sources, "get_text", return_value=empty):
+            self.assertEqual(sources.fetch("successfactors", "careers.ey.com:ey", MU), [])
+
+
 class BoardTests(unittest.TestCase):
     COMPANIES = [
         {"name": "Local Co", "industry": "telecoms", "ats": "greenhouse", "board": "local", "website": "https://l.example"},
@@ -291,7 +354,7 @@ class BoardTests(unittest.TestCase):
         rows = {row["job_title"]: row for row in data["listings"]}
         local = rows["Senior Software Engineer"]
         self.assertEqual((local["open_to"], local["region"]), ("local", "Ebene, Mauritius"))
-        self.assertEqual((local["salary"], local["salary_estimated"]), ("Rs 65k – Rs 90k", True))
+        self.assertEqual((local["salary"], local["salary_estimated"]), ("Rs 80k – Rs 150k", True))
         for title in ("Backend Engineer", "Platform Engineer"):
             self.assertEqual((rows[title]["open_to"], rows[title]["arrangement"]), ("remote", "Remote"))
             self.assertEqual((rows[title]["salary"], rows[title]["salary_estimated"]), ("", False))
@@ -331,6 +394,11 @@ class BoardTests(unittest.TestCase):
         self.assertEqual((here.country, here.location, here.description), ("MU", "Mauritius", "Coder."))
         self.assertEqual((classify.mauritius(there), there.location), ("", "Madagascar"))
 
+    def test_a_manager_in_mauritius_shows_no_pay(self):
+        _, data = self.build({"local": [role("Ebene", "Engineering Manager")]})
+        (row,) = data["listings"]
+        self.assertEqual((row["salary"], row["salary_estimated"]), ("", False))
+
     def test_the_mauritius_office_is_listed_first(self):
         entry = board.listing_entry(role("Malaga, Spain; Ebene, Mauritius"), "x", "2026-12-30", MU, "local")
         self.assertEqual(entry["region"], "Ebene, Mauritius")
@@ -341,6 +409,12 @@ class BoardTests(unittest.TestCase):
 
 
 class CompanyListTests(unittest.TestCase):
+    def test_every_company_fact_names_its_source(self):
+        for company in board.load_companies(board.MU_COMPANIES_FILE):
+            for fact in ("description", "location", "stage"):
+                source = company.get("sources", {}).get(fact, "")
+                self.assertEqual(bool(company[fact]), source.startswith("https://"), f"{company['name']}: {fact}")
+
     def test_the_lists_load_and_refused_systems_are_left_out(self):
         companies = board.load_region_companies(MU)
         self.assertEqual(len({c["name"] for c in companies}), len(companies))
