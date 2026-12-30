@@ -252,8 +252,8 @@ BUILDER_TITLE = re.compile(
 # "agent" and "customer service" titles are not here.
 IT_TITLE = re.compile(
     r"\b((network|systems?|database|server|infrastructure|cloud|microsoft 365) (administrator|operator|implementer)|"
-    r"IT (officer|technician|support|help ?desk|operations|infrastructure|manager)|head of IT|help ?desk technician|"
-    r"field service engineer|(IT|core|cloud) infrastructure consultant|data (analyst|architecture)|"
+    r"IT (officer|technician|support|help ?desk|operations|infrastructure|applications?|manager)|head of IT|help ?desk technician|"
+    r"field service engineer|(customer|cyber) ?security operations?|(IT|core|cloud) infrastructure consultant|data (analyst|architecture)|"
     r"devops consultant|SOC analyst|DBA|technical support (engineer|technician)|"
     r"cyber ?security|cyber transformation|information security|vapt|qa (tester|analyst)|test analyst|"
     r"(software|test|automation) tester|(smart|process) automation|"
@@ -266,7 +266,7 @@ IT_TITLE = re.compile(
 # the same words in a title about selling, hiring, auditing, money or looking after clients
 _NOT_IT = re.compile(
     r"\b(sales|commercial|recruit\w*|talent|marketing|audit\w*|finance|financial|payroll|compliance|"
-    r"accounting|customer|kitchen|(project|program|programme|product|delivery|relationship|account) manager)\b",
+    r"accounting|customer(?! security operation)|kitchen|(project|program|programme|product|delivery|relationship|account) manager)\b",
     re.I,
 )
 
