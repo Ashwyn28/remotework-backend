@@ -1034,7 +1034,7 @@ def fetch_phenom(board: str, region: Region = MU) -> list[Role]:
     base = f"https://{host}/{'/'.join(parts)}"
     found: dict[str, dict] = {}
     listed: set[str] = set()
-    offset = sweeps = 0
+    offset = sweeps = total = 0
     for _ in range(MAX_PAGES):
         url = f"{base}/search-results?keywords={quote(region.country)}" + (f"&from={offset}" if offset else "")
         try:
@@ -1042,10 +1042,12 @@ def fetch_phenom(board: str, region: Region = MU) -> list[Role]:
             jobs, total = result["data"]["jobs"], int(result["totalHits"])
         except (KeyError, TypeError, ValueError) as error:
             raise SourceError(f"{url}: search data has changed shape") from error
-        listed |= {job.get("jobSeqNo") or "" for job in jobs}
+        if not all(job.get("jobSeqNo") and job.get("country") for job in jobs):
+            raise SourceError(f"{url}: a listed job has no number or country")
+        listed |= {job["jobSeqNo"] for job in jobs}
         for job in jobs:
             # the search matches words anywhere in an ad, so the job's own country decides
-            if (job.get("country") or "").strip().lower() in region.names and job.get("jobSeqNo"):
+            if job["country"].strip().lower() in region.names:
                 found[job["jobSeqNo"]] = job
         offset += len(jobs)
         if not jobs or offset >= total:
@@ -1055,17 +1057,21 @@ def fetch_phenom(board: str, region: Region = MU) -> list[Role]:
             if len(listed) >= total or sweeps == PHENOM_SWEEPS:
                 break
         time.sleep(PAGE_DELAY)
+    if len(listed) < total:
+        # a short list would drop open roles, so fail and let the board keep the last ones
+        raise SourceError(f"{host}: listed {len(listed)} of the {total} jobs it counts")
     roles = []
     for number, job in found.items():
         title = " ".join((job.get("title") or "").split())
         url = f"{base}/job/{quote(number)}"
         # "2026-12-08T08:17:22.000+0000": Python before 3.11 wants a colon in the offset
         posted = parse_time(re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", job.get("postedDate") or ""))
-        original, description = True, ""
+        original, description = False, ""  # the list gives the date of the last export
         if classify.is_engineering(title, region, local=True):
             time.sleep(DETAIL_DELAY)
             try:
                 description = plain_text(_phenom_data(url)["jobDetail"]["data"]["job"].get("description") or "")
+                original = bool(description)
             except (SourceError, KeyError, TypeError, AttributeError):
                 pass  # listed, but its page could not be read: the board keeps its last text
             # Orange re-dates every job on each export and gives the real date in the text
@@ -1102,11 +1108,14 @@ def fetch_eightfold(board: str, region: Region = MU) -> list[Role]:
         data = get_json(f"{api}?domain={domain}&start={page * EIGHTFOLD_PAGE}&num={EIGHTFOLD_PAGE}&location={quote(region.country)}")
         if not isinstance(data, dict) or not isinstance(data.get("positions"), list):
             raise SourceError(f"Unexpected response from {host}")
+        count = data.get("count")
+        if not isinstance(count, int) or count and not page and not data["positions"]:
+            raise SourceError(f"{host}: job count and list do not agree")
         for job in data["positions"]:
             places = [p for p in job.get("locations") or [job.get("location") or ""] if region.country.lower() in p.lower()]
             if places and job.get("id"):
                 found[str(job["id"])] = {**job, "places": places}
-        if not data["positions"] or (page + 1) * EIGHTFOLD_PAGE >= int(data.get("count") or 0):
+        if not data["positions"] or (page + 1) * EIGHTFOLD_PAGE >= count:
             break
         time.sleep(PAGE_DELAY)
     roles = []
@@ -1137,7 +1146,10 @@ def fetch_maubank(host: str, region: Region = MU) -> list[Role]:
         raise SourceError(f"{page}: page has changed shape")
     today = datetime.now(timezone.utc).date()
     roles = []
-    for block in markup.split('<li class="jobs_box">')[1:]:
+    blocks = markup.split('<li class="jobs_box">')[1:]
+    if not blocks and re.search(r'href="/careers/jobs/[^"]', markup):
+        raise SourceError(f"{page}: the list of jobs has changed shape")
+    for block in blocks:
         link = re.search(r'href="(/careers/jobs/[^"?]+)', block)
         title = plain_text(_element(block, '<div class="jobs_position"', "div"))
         if not link or not title:
@@ -1175,6 +1187,8 @@ def fetch_bocasay(host: str, region: Region = MU) -> list[Role]:
     posts = get_json(f"https://{host}/wp-json/wp/v2/posts?per_page=100&_fields={fields}")
     if not isinstance(posts, list) or "category-job" not in listing:
         raise SourceError(f"{host}: careers page has changed shape")
+    if not any("category-job" in (post.get("class_list") or []) for post in posts):
+        raise SourceError(f"{host}: the page lists jobs but no post is filed as one")
     roles = []
     for post in posts:
         labels = post.get("class_list") or []

@@ -411,14 +411,24 @@ class CareersPageTests(unittest.TestCase):
         pages = [self.results(3, a, b), self.results(3, b), self.results(3, b, c), self.results(3, a)]
         roles, _ = self.read("phenom", "x.example:a:b", pages)
         self.assertEqual(len(roles), 3)
-        # a count that is never reached does not loop forever
-        roles, urls = self.read("phenom", "x.example:a:b", [self.results(2, a, a)] * 9)
-        self.assertEqual((len(roles), len(urls)), (1, sources.PHENOM_SWEEPS))
+
+    def test_phenom_fails_rather_than_lose_jobs(self):
+        a, b = ({"jobSeqNo": n, "title": "Accountant", "country": "Mauritius"} for n in "AB")
+        for name, pages in {
+            "never complete": [self.results(3, a, b, a)] * 9,
+            "empty list": [self.results(5)] * 9,
+            "no number": [self.results(1, {"title": "Accountant", "country": "Mauritius"})],
+            "no country": [self.results(1, {"title": "Accountant", "jobSeqNo": "A"})],
+            "too many pages": [self.results(900, a, b)] * (sources.MAX_PAGES + 1),
+        }.items():
+            with self.subTest(name), self.assertRaises(SourceError):
+                self.read("phenom", "x.example:a:b", pages)
 
     def test_phenom_keeps_a_listed_job_whose_page_fails(self):
         listed = self.results(1, {"jobSeqNo": "A1", "title": "Software Engineer", "country": "Mauritius"})
         (found,), _ = self.read("phenom", "x.example:a:b", [listed, SourceError("busy")])
         self.assertEqual((found.title, found.description, found.location), ("Software Engineer", "", "Mauritius"))
+        self.assertFalse(found.posted_at_is_original)
 
     def test_a_changed_page_is_an_error_not_an_empty_board(self):
         for ats, name in (("phenom", "x.example:a:b"), ("maubank", "x.example")):
@@ -431,6 +441,15 @@ class CareersPageTests(unittest.TestCase):
             with self.subTest(ats=ats), self.assertRaises(SourceError):
                 self.read(ats, name, data=[{"error": 1}])
         self.assertEqual(self.read("phenom", "x.example:a:b", [self.results(0)])[0], [])
+        changed_box = '<section id="openpositions"><li class="jobs_box col-6"><a href="/careers/jobs/a/">'
+        with self.assertRaises(SourceError):
+            self.read("maubank", "x.example", [changed_box])
+        with self.assertRaises(SourceError):
+            self.read("bocasay", "x.example", ['<article class="category-job">'], [[{"slug": "a"}]])
+        full = [{"id": n, "name": "Accountant", "location": "Mauritius"} for n in range(10)]
+        for reply in ({"count": 7, "positions": []}, {"positions": full}):
+            with self.subTest(reply=reply), self.assertRaises(SourceError):
+                self.read("eightfold", "x.example:x.com", data=[reply])
 
     def test_eightfold_keeps_only_places_in_the_region(self):
         jobs = [
@@ -617,6 +636,17 @@ class BoardTests(unittest.TestCase):
             with self.subTest(later=later):
                 self.assertEqual((row["salary"], row["description"]), (pay, text))
                 self.assertFalse(row["salary_estimated"])
+
+    def test_the_real_posting_date_is_kept_with_the_last_text(self):
+        store = DirStore(tempfile.mkdtemp())
+        store.write("static/logos/local-co.png", b"png", "image/png", "")
+        first = role("Ebene")
+        exported = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        for found in (first, replace(first, description="", posted_at=exported, posted_at_is_original=False)):
+            with mock.patch.object(board, "fetch", return_value=[found]):
+                board.build(store, self.COMPANIES[:1], region=MU)
+        (row,) = json.loads(store.read(board.BOARD_KEY))["listings"]
+        self.assertEqual((row["posted_at"][:10], row["posted_at_is_original"]), ("2026-12-01", True))
 
     def test_a_remote_job_listed_twice_is_shown_once(self):
         result, data = self.build({
