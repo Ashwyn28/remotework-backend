@@ -94,6 +94,7 @@ class LocationTests(unittest.TestCase):
             "Technicien support informatique", "IT Manager", "Head of IT", "Software Tester", "QA Automation Tester",
             "Manager - Cloud & Digital Transformation",
             "Senior Manager / Associate Director - Cyber Transformation&Resilience",
+            "Officer- IT Application and Channels", "Customer Security Operation",
         ):
             with self.subTest(title=title):
                 self.assertTrue(classify.is_engineering(title, MU, local=True))
@@ -105,6 +106,7 @@ class LocationTests(unittest.TestCase):
             "Project Manager - Cloud Migration", "Client Relationship Manager, Cloud", "Manager, Customer Service (Cloud)",
             "Consultant - Cloud Accounting", "Cloud Kitchen Manager", "Taste Tester", "Infrastructure Consultant (Roads)",
             "Assistant Manager - Data and AI Transformation - Tech Consulting - EY Mauritius", "Head of IT Sales",
+            "Security Operations Manager (Guarding)", "IT Application Sales Executive",
         ):
             with self.subTest(title=title):
                 self.assertFalse(classify.is_engineering(title, MU, local=True))
@@ -363,6 +365,113 @@ class TeamtailorTests(unittest.TestCase):
         self.assertEqual(found.location, "Malaga, Spain; Ebene, Mauritius")
         self.assertEqual((found.country, found.workplace, found.description), ("Mauritius", "hybrid", "Code."))
         self.assertEqual(classify.mauritius(found), "local")
+
+
+def phenom_page(**data):
+    return "<script>var phApp = {}; phApp.ddo = " + json.dumps(data) + "; phApp.next = 1;</script>"
+
+
+class CareersPageTests(unittest.TestCase):
+    """Employers read from their own careers pages."""
+
+    def read(self, ats, name, texts=(), data=()):
+        with mock.patch.object(sources, "get_text", side_effect=list(texts)) as text, \
+                mock.patch.object(sources, "get_json", side_effect=list(data)) as got, \
+                mock.patch.object(sources.time, "sleep"):
+            roles = sources.fetch(ats, name, MU)
+        return roles, [call.args[0] for call in (*text.call_args_list, *got.call_args_list)]
+
+    @staticmethod
+    def results(total, *jobs):
+        return phenom_page(eagerLoadRefineSearch={"totalHits": total, "data": {"jobs": list(jobs)}})
+
+    def test_phenom_reads_every_page_and_only_the_region(self):
+        def job(number, title, country="MAURITIUS"):
+            return {"jobSeqNo": number, "jobId": number, "title": title, "country": country, "city": "EBENE",
+                    "postedDate": "2026-12-17T14:36:41.000+0000"}
+
+        detail = phenom_page(jobDetail={"data": {"job": {
+            "description": "<p>Publication date : Oct 16, 2026, 12:00AM</p><p>Run servers.</p>"}}})
+        plain = phenom_page(jobDetail={"data": {"job": {"description": "<p>Build; it.</p>"}}})
+        roles, urls = self.read("phenom", "orange.jobs:gb:en", [
+            self.results(4, job("A1", "System Administrator"), job("A2", "Accountant")),
+            self.results(4, job("A3", "Software Engineer"), job("A4", "Software Engineer", "FRANCE")),
+            detail, plain,
+        ])
+        self.assertEqual([(r.title, r.location, r.description) for r in roles], [
+            ("System Administrator", "Ebene", "Run servers."), ("Accountant", "Ebene", ""),
+            ("Software Engineer", "Ebene", "Build; it."),
+        ])
+        self.assertEqual([str(r.posted_at)[:10] for r in roles], ["2026-10-16", "2026-12-17", "2026-12-17"])
+        self.assertEqual(urls[1], "https://orange.jobs/gb/en/search-results?keywords=Mauritius&from=2")
+        self.assertEqual({classify.mauritius(r) for r in roles}, {"local"})
+
+    def test_phenom_reads_again_when_a_job_slips_between_pages(self):
+        a, b, c = ({"jobSeqNo": n, "title": "Accountant", "country": "Mauritius"} for n in "ABC")
+        pages = [self.results(3, a, b), self.results(3, b), self.results(3, b, c), self.results(3, a)]
+        roles, _ = self.read("phenom", "x.example:a:b", pages)
+        self.assertEqual(len(roles), 3)
+        # a count that is never reached does not loop forever
+        roles, urls = self.read("phenom", "x.example:a:b", [self.results(2, a, a)] * 9)
+        self.assertEqual((len(roles), len(urls)), (1, sources.PHENOM_SWEEPS))
+
+    def test_phenom_keeps_a_listed_job_whose_page_fails(self):
+        listed = self.results(1, {"jobSeqNo": "A1", "title": "Software Engineer", "country": "Mauritius"})
+        (found,), _ = self.read("phenom", "x.example:a:b", [listed, SourceError("busy")])
+        self.assertEqual((found.title, found.description, found.location), ("Software Engineer", "", "Mauritius"))
+
+    def test_a_changed_page_is_an_error_not_an_empty_board(self):
+        for ats, name in (("phenom", "x.example:a:b"), ("maubank", "x.example")):
+            for markup in ("<p>new layout</p>", phenom_page(other=1)):
+                with self.subTest(ats=ats, markup=markup), self.assertRaises(SourceError):
+                    self.read(ats, name, [markup])
+        with self.assertRaises(SourceError):
+            self.read("bocasay", "x.example", ["<p>new layout</p>"], [[]])
+        for ats, name in (("eightfold", "x.example:x.com"), ("astek", "x.example")):
+            with self.subTest(ats=ats), self.assertRaises(SourceError):
+                self.read(ats, name, data=[{"error": 1}])
+        self.assertEqual(self.read("phenom", "x.example:a:b", [self.results(0)])[0], [])
+
+    def test_eightfold_keeps_only_places_in_the_region(self):
+        jobs = [
+            {"id": 1, "name": "Software Engineer", "locations": ["London, United Kingdom", "Ebene, Mauritius"], "t_create": 1798021824},
+            {"id": 2, "name": "Software Engineer", "locations": ["London, United Kingdom"]},
+        ]
+        (found,), _ = self.read("eightfold", "x.example:x.com", data=[
+            {"count": 2, "positions": jobs}, {"job_description": "<p>Code.</p>"}])
+        self.assertEqual((found.location, found.description, found.posted_at.year), ("Ebene, Mauritius", "Code.", 2026))
+        self.assertEqual(self.read("eightfold", "x.example:x.com", data=[{"count": 0, "positions": []}])[0], [])
+
+    def test_maubank_drops_closed_openings(self):
+        def box(slug, title, closing):
+            return (f'<li class="jobs_box"><a href="/careers/jobs/{slug}/?ref=x"><div class="jobs_position"> {title} </div>'
+                    f'<div class="jobs_closing">{closing}</div></a></li>')
+
+        listing = '<section id="openpositions">' + box("a", "IT Officer", "Jan 06, 2099") + box("b", "IT Officer", "Jan 06, 2020")
+        detail = ('<div class="jobdetails_content_introtxt"><p>Intro.</p></div><div class="jobdetails_desc"><h3>Duties</h3></div>')
+        (found,), _ = self.read("maubank", "x.example", [listing, detail])
+        self.assertEqual((found.url, found.description), ("https://x.example/careers/jobs/a/", "Intro.\n\nDuties"))
+        self.assertEqual(self.read("maubank", "x.example", ['<section id="openpositions"></section>'])[0], [])
+
+    def test_bocasay_reads_open_jobs_in_mauritius(self):
+        def post(slug, *labels):
+            return {"slug": slug, "title": {"rendered": "Développeur .NET"}, "date_gmt": "2026-10-13T07:00:01",
+                    "link": f"https://x.example/{slug}/", "class_list": ["category-job", *labels],
+                    "content": {"rendered": "<p>Back to listing</p><h2>Description</h2><p>Du code.</p>"}}
+
+        listing = '<article class="category-job"><a href="https://x.example/a/"></a><a href="https://x.example/b/"></a>'
+        posts = [post("a", "category-mauritius"), post("b", "category-madagascar"), post("closed", "category-mauritius")]
+        (found,), _ = self.read("bocasay", "x.example", [listing], [posts])
+        self.assertEqual((found.url, found.description), ("https://x.example/a/", "Du code."))
+
+    def test_astek_reads_the_place_from_the_title(self):
+        def post(number, title):
+            return {"id": number, "title": {"rendered": title}, "date_gmt": "2026-12-24T14:40:20",
+                    "link": f"https://x.example/{number}/", "content": {"rendered": "<p>Maurice</p>"}}
+
+        posts = [post(1, "Développeur Java &#8211; Ebène, Maurice (H/F)"), post(2, "Développeur Java &#8211; Rennes, France  (H/F)")]
+        (found,), _ = self.read("astek", "x.example", data=[posts, posts])
+        self.assertEqual((found.title, found.location), ("Développeur Java", "Ebène, Maurice"))
 
 
 class ChangedPageTests(unittest.TestCase):

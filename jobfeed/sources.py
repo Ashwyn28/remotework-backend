@@ -1011,6 +1011,218 @@ def fetch_jobrss(board: str, region: Region = MU) -> list[Role]:
     return [role for url, role in roles.items() if closing.get(url, today) >= today]
 
 
+def _phenom_data(url: str) -> dict:
+    """The data a Phenom careers site writes into its own pages for its scripts to read."""
+    _, found, rest = get_text(url).partition("phApp.ddo = ")
+    try:
+        return json.JSONDecoder().raw_decode(rest)[0]
+    except json.JSONDecodeError as error:
+        raise SourceError(f"{url}: page {'data is not JSON' if found else 'has changed shape'}") from error
+
+
+PHENOM_SWEEPS = 5
+
+
+def fetch_phenom(board: str, region: Region = MU) -> list[Role]:
+    """A Phenom careers site, read from its search and job pages.
+    board = "<host>:<site country>:<language>", e.g. "orange.jobs:gb:en".
+
+    Checked 2026-12-30: robots.txt of orange.jobs and careers.allianz.com allows
+    /search-results and /job/ (it disallows the apply pages, which are not read).
+    """
+    host, *parts = board.split(":")
+    base = f"https://{host}/{'/'.join(parts)}"
+    found: dict[str, dict] = {}
+    listed: set[str] = set()
+    offset = sweeps = 0
+    for _ in range(MAX_PAGES):
+        url = f"{base}/search-results?keywords={quote(region.country)}" + (f"&from={offset}" if offset else "")
+        try:
+            result = _phenom_data(url)["eagerLoadRefineSearch"]
+            jobs, total = result["data"]["jobs"], int(result["totalHits"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise SourceError(f"{url}: search data has changed shape") from error
+        listed |= {job.get("jobSeqNo") or "" for job in jobs}
+        for job in jobs:
+            # the search matches words anywhere in an ad, so the job's own country decides
+            if (job.get("country") or "").strip().lower() in region.names and job.get("jobSeqNo"):
+                found[job["jobSeqNo"]] = job
+        offset += len(jobs)
+        if not jobs or offset >= total:
+            # equal matches change order between requests, so a job can slip between two
+            # pages: go through them again until every job counted has been seen
+            offset, sweeps = 0, sweeps + 1
+            if len(listed) >= total or sweeps == PHENOM_SWEEPS:
+                break
+        time.sleep(PAGE_DELAY)
+    roles = []
+    for number, job in found.items():
+        title = " ".join((job.get("title") or "").split())
+        url = f"{base}/job/{quote(number)}"
+        # "2026-12-08T08:17:22.000+0000": Python before 3.11 wants a colon in the offset
+        posted = parse_time(re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", job.get("postedDate") or ""))
+        original, description = True, ""
+        if classify.is_engineering(title, region, local=True):
+            time.sleep(DETAIL_DELAY)
+            try:
+                description = plain_text(_phenom_data(url)["jobDetail"]["data"]["job"].get("description") or "")
+            except (SourceError, KeyError, TypeError, AttributeError):
+                pass  # listed, but its page could not be read: the board keeps its last text
+            # Orange re-dates every job on each export and gives the real date in the text
+            stated = re.match(r"Publication date\s*:\s*([A-Z][a-z]{2})[a-z]* (\d{1,2}, \d{4})(?:, [\d:]+ ?[AP]M)?\s*", description)
+            if stated:
+                description = description[stated.end() :]
+                try:
+                    posted = datetime.strptime(" ".join(stated.groups()), "%b %d, %Y").replace(tzinfo=timezone.utc)
+                except ValueError:
+                    original = False
+        role = _local_role(f"phenom:{host}:{job.get('jobId') or number}", title, url, posted, "", region)
+        city = (job.get("city") or "").strip().title()
+        roles.append(
+            replace(
+                role, location=city or region.country, department=job.get("category") or "",
+                description=description, posted_at_is_original=original,
+            )
+        )
+    return roles
+
+
+EIGHTFOLD_PAGE = 10
+
+
+def fetch_eightfold(board: str, region: Region = MU) -> list[Role]:
+    """An Eightfold careers site. board = "<host>:<domain>", e.g. "portal.careers.hsbc.com:hsbc.com".
+
+    Checked 2026-12-30: portal.careers.hsbc.com/robots.txt allows /api/apply and /careers.
+    """
+    host, _, domain = board.partition(":")
+    api = f"https://{host}/api/apply/v2/jobs"
+    found: dict[str, dict] = {}
+    for page in range(MAX_PAGES):
+        data = get_json(f"{api}?domain={domain}&start={page * EIGHTFOLD_PAGE}&num={EIGHTFOLD_PAGE}&location={quote(region.country)}")
+        if not isinstance(data, dict) or not isinstance(data.get("positions"), list):
+            raise SourceError(f"Unexpected response from {host}")
+        for job in data["positions"]:
+            places = [p for p in job.get("locations") or [job.get("location") or ""] if region.country.lower() in p.lower()]
+            if places and job.get("id"):
+                found[str(job["id"])] = {**job, "places": places}
+        if not data["positions"] or (page + 1) * EIGHTFOLD_PAGE >= int(data.get("count") or 0):
+            break
+        time.sleep(PAGE_DELAY)
+    roles = []
+    for number, job in found.items():
+        title = " ".join((job.get("name") or "").split())
+        markup = job.get("job_description") or ""
+        if not markup and classify.is_engineering(title, region, local=True):
+            time.sleep(DETAIL_DELAY)
+            try:
+                markup = get_json(f"{api}/{quote(number)}?domain={domain}").get("job_description") or ""
+            except (SourceError, AttributeError):
+                pass
+        created = job.get("t_create")
+        posted = datetime.fromtimestamp(created, timezone.utc) if isinstance(created, (int, float)) and created else None
+        role = _local_role(f"eightfold:{domain}:{number}", title, f"https://{host}/careers/job/{quote(number)}", posted, markup, region)
+        roles.append(replace(role, location="; ".join(job["places"]), department=job.get("department") or ""))
+    return roles
+
+
+def fetch_maubank(host: str, region: Region = MU) -> list[Role]:
+    """The openings on MauBank's own careers page. It gives closing dates but no posting dates.
+
+    Checked 2026-12-30: www.maubank.mu has no robots.txt.
+    """
+    page = f"https://{host}/careers/"
+    markup = get_text(page)
+    if 'id="openpositions"' not in markup:
+        raise SourceError(f"{page}: page has changed shape")
+    today = datetime.now(timezone.utc).date()
+    roles = []
+    for block in markup.split('<li class="jobs_box">')[1:]:
+        link = re.search(r'href="(/careers/jobs/[^"?]+)', block)
+        title = plain_text(_element(block, '<div class="jobs_position"', "div"))
+        if not link or not title:
+            raise SourceError(f"{page}: a listed job has changed shape")
+        closing = plain_text(_element(block, '<div class="jobs_closing"', "div"))
+        try:
+            if datetime.strptime(closing, "%b %d, %Y").date() < today:
+                continue
+        except ValueError:
+            pass  # no closing date given
+        url = f"https://{host}{html.unescape(link.group(1))}"
+        texts = []
+        if classify.is_engineering(title, region, local=True):
+            time.sleep(DETAIL_DELAY)
+            try:
+                detail = get_text(url)
+            except SourceError:
+                detail = ""
+            texts = [
+                plain_text(_element(detail, f'<div class="jobdetails_{part}"', "div")) for part in ("content_introtxt", "desc")
+            ]
+        role = _local_role(f"maubank:{link.group(1).strip('/').rsplit('/', 1)[-1]}", title, url, None, "", region)
+        roles.append(replace(role, description="\n\n".join(filter(None, texts))))
+    return roles
+
+
+def fetch_bocasay(host: str, region: Region = MU) -> list[Role]:
+    """Bocasay's openings: posts on its WordPress careers site filed under "job" and the
+    office's country. Only posts its "join us" page still links to count as open.
+
+    Checked 2026-12-30: career.bocasay.com/robots.txt disallows only /wp-admin/.
+    """
+    listing = get_text(f"https://{host}/rejoignez-nous/")
+    fields = "slug,title,date_gmt,link,content,class_list"
+    posts = get_json(f"https://{host}/wp-json/wp/v2/posts?per_page=100&_fields={fields}")
+    if not isinstance(posts, list) or "category-job" not in listing:
+        raise SourceError(f"{host}: careers page has changed shape")
+    roles = []
+    for post in posts:
+        labels = post.get("class_list") or []
+        url = safe_url(post.get("link"))
+        if "category-job" not in labels or f"category-{region.country.lower()}" not in labels or f'"{url}"' not in listing:
+            continue
+        text = plain_text((post.get("content") or {}).get("rendered") or "")
+        roles.append(
+            replace(
+                _local_role(
+                    f"bocasay:{post.get('slug')}", plain_text((post.get("title") or {}).get("rendered") or ""), url,
+                    parse_time(f"{post.get('date_gmt')}+00:00"), "", region,
+                ),
+                # the page's own navigation comes before the ad and its form after it
+                description=re.sub(r"(?s)^.*?\bDescription\b\s*", "", text, count=1),
+            )
+        )
+    return roles
+
+
+def fetch_astek(host: str, region: Region = MU) -> list[Role]:
+    """Astek's group job site (WP Job Manager, through WordPress's public REST API). Titles
+    end with the place: "Business Analyst – Rennes, France (H/F)".
+
+    Checked 2026-12-30: astekjob.fr/robots.txt disallows nothing and asks for 10 seconds
+    between requests.
+    """
+    roles: dict[int, Role] = {}
+    for index, word in enumerate(("Mauritius", "Maurice")):
+        if index:
+            time.sleep(10)
+        data = get_json(f"https://{host}/wp-json/wp/v2/job-listings?search={word}&per_page=100")
+        if not isinstance(data, list):
+            raise SourceError(f"Unexpected response from {host}")
+        for job in data:
+            full = plain_text((job.get("title") or {}).get("rendered") or "")
+            title, _, place = full.rpartition(" – ")
+            if not title or not re.search(r"\b(Mauritius|[IÎî]le Maurice|Maurice)\b", place, re.I):
+                continue
+            place = re.sub(r"\s*\([^)]*\)\s*$", "", place)
+            role = _local_role(
+                f"astek:{job.get('id')}", title, safe_url(job.get("link")), parse_time(f"{job.get('date_gmt')}+00:00"),
+                (job.get("content") or {}).get("rendered") or "", region,
+            )
+            roles[job.get("id")] = replace(role, location=place)
+    return list(roles.values())
+
+
 FETCHERS = {
     "greenhouse": fetch_greenhouse,
     "lever": fetch_lever,
@@ -1029,9 +1241,17 @@ FETCHERS = {
     "teamtailor": fetch_teamtailor,
     "frci": fetch_frci,
     "esokia": fetch_esokia,
+    "phenom": fetch_phenom,
+    "eightfold": fetch_eightfold,
+    "maubank": fetch_maubank,
+    "bocasay": fetch_bocasay,
+    "astek": fetch_astek,
 }
 # fetchers that ask for one country, or read pay in its currency
-REGIONAL = {"lever", "ashby", "workday", "workable", "smartrecruiters", "recruitee", "oracle", "successfactors", "wpjobs", "jobrss", "teamtailor", "frci", "esokia"}
+REGIONAL = {
+    "lever", "ashby", "workday", "workable", "smartrecruiters", "recruitee", "oracle", "successfactors", "wpjobs", "jobrss", "teamtailor", "frci", "esokia",
+    "phenom", "eightfold", "maubank", "bocasay", "astek",
+}
 
 
 def fetch(ats: str, board: str, region: Region = UK) -> list[Role]:
