@@ -16,11 +16,15 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
 
-from .prompt import MODEL, SYSTEM, TOOLS
+from .prompt import MODEL, TOOLS, for_region
 
 # Streamed requests send tool inputs as they are generated. The API then leaves validating them to
 # us: the page checks every input against the board before using it.
-STREAMING_TOOLS = [{**tool, "eager_input_streaming": True} for tool in TOOLS]
+def _streaming(tools: list[dict]) -> list[dict]:
+    return [{**tool, "eager_input_streaming": True} for tool in tools]
+
+
+STREAMING_TOOLS = _streaming(TOOLS)
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +51,7 @@ class Config:
     site_origin: str
     origin_secret: str = ""  # CloudFront's header; empty when running locally
     limits: Limits = Limits()
+    region: str = "uk"
 
 
 class Quota(Protocol):
@@ -102,6 +107,18 @@ class Reply:
 
 class BadRequest(ValueError):
     pass
+
+
+class Unavailable(Exception):
+    """The model cannot be called at all: the SDK or its credentials are missing."""
+
+
+NOT_SET_UP = "the assistant is not set up here"
+
+
+def _no_credentials(error: TypeError) -> bool:
+    # with no key, token or profile the SDK raises a TypeError when asked to send
+    return "authentication" in str(error)
 
 
 def validate(body: bytes) -> list[dict]:
@@ -168,6 +185,10 @@ class Agent:
         self.config = config
         self.quota = quota
         self._client = client
+        self.system, self.tools = for_region(config.region)
+        self.streaming_tools = STREAMING_TOOLS if self.tools is TOOLS else _streaming(self.tools)
+        # each edition counts against its own daily limits
+        self._quota_prefix = "" if config.region == "uk" else f"{config.region}:"
         self._today = today or (lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d"))
 
     @property
@@ -178,6 +199,16 @@ class Agent:
             # a chat turn should be quick; one retry covers a dropped connection
             self._client = anthropic.Anthropic(timeout=25.0, max_retries=1)
         return self._client
+
+    def _connect(self):
+        """The SDK and a client for it, or Unavailable."""
+        try:
+            import anthropic
+
+            return anthropic, self.client
+        except Exception as error:  # noqa: BLE001 - not installed, or its settings are unusable
+            log.error("the model cannot be used: %s", error)
+            raise Unavailable from error
 
     def handle(self, method: str, headers: dict[str, str], body: bytes, ip: str) -> Reply:
         admitted = self.admit(method, headers, body, ip)
@@ -203,9 +234,9 @@ class Agent:
             return Reply(400, {"error": str(error)})
 
         day = self._today()
-        if not self.quota.take(f"ip:{ip}", self.config.limits.per_ip_per_day, day):
+        if not self.quota.take(f"{self._quota_prefix}ip:{ip}", self.config.limits.per_ip_per_day, day):
             return Reply(429, {"error": "daily limit reached", "scope": "you"})
-        if not self.quota.take("site", self.config.limits.site_per_day, day):
+        if not self.quota.take(f"{self._quota_prefix}site", self.config.limits.site_per_day, day):
             return Reply(429, {"error": "daily limit reached", "scope": "site"})
         return messages
 
@@ -220,17 +251,21 @@ class Agent:
         The final "done" carries the complete content blocks, thinking included, exactly as the
         API returned them, for the browser to send back unchanged on the next turn.
         """
-        import anthropic
-
         def line(event: dict) -> str:
             return json.dumps(event, ensure_ascii=False) + "\n"
 
         try:
-            with self.client.messages.stream(
+            anthropic, client = self._connect()
+        except Unavailable:
+            yield line({"type": "error", "error": NOT_SET_UP, "status": 503})
+            return
+
+        try:
+            with client.messages.stream(
                 model=MODEL,
                 max_tokens=MAX_OUTPUT_TOKENS,
-                system=SYSTEM,
-                tools=STREAMING_TOOLS,
+                system=self.system,
+                tools=self.streaming_tools,
                 messages=messages,
                 output_config={"effort": effort_for(messages)},
                 cache_control={"type": "ephemeral"},
@@ -241,6 +276,12 @@ class Agent:
                     elif event.type == "content_block_start" and event.content_block.type == "tool_use":
                         yield line({"type": "tool", "name": event.content_block.name})
                 response = stream.get_final_message()
+        except TypeError as error:
+            if not _no_credentials(error):
+                raise
+            log.error("no credentials for the model")
+            yield line({"type": "error", "error": NOT_SET_UP, "status": 503})
+            return
         except ValueError:
             # a tool's input arrived as JSON the SDK could not parse at all
             log.warning("unparseable tool input in stream")
@@ -270,18 +311,26 @@ class Agent:
         yield line({"type": "done", "content": response.to_dict()["content"], "stop_reason": response.stop_reason})
 
     def _ask(self, messages: list[dict], effort: str = "low") -> Reply:
-        import anthropic
+        try:
+            anthropic, client = self._connect()
+        except Unavailable:
+            return Reply(503, {"error": NOT_SET_UP})
 
         try:
-            response = self.client.messages.create(
+            response = client.messages.create(
                 model=MODEL,
                 max_tokens=MAX_OUTPUT_TOKENS,
-                system=SYSTEM,
-                tools=TOOLS,
+                system=self.system,
+                tools=self.tools,
                 messages=messages,
                 output_config={"effort": effort},
                 cache_control={"type": "ephemeral"},  # reuse the system prompt, tools and history
             )
+        except TypeError as error:
+            if not _no_credentials(error):
+                raise
+            log.error("no credentials for the model")
+            return Reply(503, {"error": NOT_SET_UP})
         except anthropic.BadRequestError as error:
             log.warning("model rejected the request: %s", error.message)
             return Reply(400, {"error": "the conversation could not be continued"})

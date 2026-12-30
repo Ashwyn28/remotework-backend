@@ -37,9 +37,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
   depends_on = [aws_s3_bucket_versioning.data]
 }
 
-# both buckets are private: only CloudFront can read them
+# every bucket is private: only CloudFront can read them
 resource "aws_s3_bucket_public_access_block" "private" {
-  for_each                = { site = aws_s3_bucket.site.id, data = aws_s3_bucket.data.id }
+  for_each                = { site = aws_s3_bucket.site.id, data = aws_s3_bucket.data.id, site_mu = aws_s3_bucket.site_mu.id }
   bucket                  = each.value
   block_public_acls       = true
   block_public_policy     = true
@@ -48,7 +48,7 @@ resource "aws_s3_bucket_public_access_block" "private" {
 }
 
 resource "aws_s3_bucket_ownership_controls" "private" {
-  for_each = { site = aws_s3_bucket.site.id, data = aws_s3_bucket.data.id }
+  for_each = { site = aws_s3_bucket.site.id, data = aws_s3_bucket.data.id, site_mu = aws_s3_bucket.site_mu.id }
   bucket   = each.value
   rule {
     object_ownership = "BucketOwnerEnforced"
@@ -56,7 +56,7 @@ resource "aws_s3_bucket_ownership_controls" "private" {
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "private" {
-  for_each = { site = aws_s3_bucket.site.id, data = aws_s3_bucket.data.id }
+  for_each = { site = aws_s3_bucket.site.id, data = aws_s3_bucket.data.id, site_mu = aws_s3_bucket.site_mu.id }
   bucket   = each.value
   rule {
     apply_server_side_encryption_by_default {
@@ -66,12 +66,19 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "private" {
 }
 
 data "aws_iam_policy_document" "cloudfront_reads" {
-  for_each = { site = aws_s3_bucket.site.arn, data = aws_s3_bucket.data.arn }
+  for_each = {
+    site    = { bucket = aws_s3_bucket.site.arn, readers = [aws_cloudfront_distribution.site.arn] }
+    site_mu = { bucket = aws_s3_bucket.site_mu.arn, readers = [aws_cloudfront_distribution.site_mu.arn] }
+    data = {
+      bucket  = aws_s3_bucket.data.arn
+      readers = [aws_cloudfront_distribution.site.arn, aws_cloudfront_distribution.site_mu.arn]
+    }
+  }
 
   statement {
     sid       = "CloudFrontReadsObjects"
     actions   = ["s3:GetObject"]
-    resources = ["${each.value}/*"]
+    resources = ["${each.value.bucket}/*"]
     principals {
       type        = "Service"
       identifiers = ["cloudfront.amazonaws.com"]
@@ -79,7 +86,7 @@ data "aws_iam_policy_document" "cloudfront_reads" {
     condition {
       test     = "StringEquals"
       variable = "AWS:SourceArn"
-      values   = [aws_cloudfront_distribution.site.arn]
+      values   = each.value.readers
     }
   }
 
@@ -87,7 +94,7 @@ data "aws_iam_policy_document" "cloudfront_reads" {
     sid       = "HttpsOnly"
     effect    = "Deny"
     actions   = ["s3:*"]
-    resources = [each.value, "${each.value}/*"]
+    resources = [each.value.bucket, "${each.value.bucket}/*"]
     principals {
       type        = "*"
       identifiers = ["*"]

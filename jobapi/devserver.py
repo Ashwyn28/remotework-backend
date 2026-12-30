@@ -6,6 +6,8 @@
 
     python -m jobapi.devserver --data .local/site-data --port 8787
 
+`--region mu` runs the Mauritius edition's accounts and agent; the default is the UK's.
+
 Google sign-in is verified for real, so the Google button works if this origin is allowed in
 the Google Cloud console. Never run this on a public network: it is for development only.
 """
@@ -13,12 +15,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import mimetypes
 import os
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import validation
 from .app import App, Config, Request, parse_cookies, verify_with_google
 from .store import MemoryStore
 
@@ -72,9 +76,15 @@ def make_handler(app: App, data_root: Path, agent=None):
         def _agent(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             headers = {name.lower(): value for name, value in self.headers.items()}
-            reply = agent.handle("POST", headers, self.rfile.read(length) if length else b"", self.client_address[0])
-            body = json.dumps(reply.body).encode()
-            self.send_response(reply.status)
+            raw = self.rfile.read(length) if length else b""
+            try:
+                reply = agent.handle("POST", headers, raw, self.client_address[0])
+                status, content = reply.status, reply.body
+            except Exception:  # noqa: BLE001 - answer rather than drop the connection
+                logging.getLogger(__name__).exception("the agent failed")
+                status, content = 503, {"error": "the assistant is unavailable"}
+            body = json.dumps(content).encode()
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
@@ -96,17 +106,18 @@ def make_handler(app: App, data_root: Path, agent=None):
     return Handler
 
 
-def main() -> None:
+def build_server(argv: list[str] | None = None) -> ThreadingHTTPServer:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", default=".local/site-data")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--site-origin", default="http://localhost:3001")
+    parser.add_argument("--region", choices=sorted(validation.REGIONS), default="uk")
     parser.add_argument(
         "--accept-test-credentials",
         action="store_true",
-        help='also accept "test:<id>:<email>" as a Google credential, for automated browser tests',
+        help='also accept "test:<id>:<email>" as a Google credential, and tell the sign-in page so',
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     def verify(credential: str, client_id: str) -> dict:
         if args.accept_test_credentials and credential.startswith("test:"):
@@ -119,6 +130,8 @@ def main() -> None:
         session_secret=secrets.token_urlsafe(32),
         site_origin=args.site_origin,
         secure_cookies=False,  # plain http on localhost
+        region=args.region,
+        test_credentials=args.accept_test_credentials,
     )
     app = App(config, MemoryStore(), verify)
     # the chat agent calls Claude with this machine's credentials (ANTHROPIC_API_KEY or an
@@ -126,9 +139,13 @@ def main() -> None:
     from jobagent.chat import Agent, MemoryQuota
     from jobagent.chat import Config as AgentConfig
 
-    agent = Agent(AgentConfig(site_origin=args.site_origin), MemoryQuota())
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app, Path(args.data), agent))
-    print(f"orbbits job dev backend on http://127.0.0.1:{args.port} (data from {args.data})")
+    agent = Agent(AgentConfig(site_origin=args.site_origin, region=args.region), MemoryQuota())
+    return ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app, Path(args.data), agent))
+
+
+def main(argv: list[str] | None = None) -> None:
+    server = build_server(argv)
+    print(f"orbbits job dev backend on http://127.0.0.1:{server.server_port}")
     server.serve_forever()
 
 

@@ -240,7 +240,7 @@ class StreamTest(unittest.TestCase):
 
         client, _ = self.fake_stream_client([SimpleNamespace(type="text", text="Hi")], FakeResponse())
         agent = Agent(Config(site_origin=ORIGIN, limits=Limits(1, 5)), MemoryQuota(), client, today=lambda: "d")
-        web = TestClient(create_app(lambda: agent))
+        web = TestClient(create_app(lambda region: agent))
         self.assertEqual(web.get("/").text, "ok")
         self.assertEqual(web.post("/api/agent/", content=body(HELLO), headers={"origin": "https://evil.example"}).status_code, 403)
         ok = web.post("/api/agent/", content=body(HELLO), headers={"origin": ORIGIN, "cloudfront-viewer-address": "1.2.3.4:5"})

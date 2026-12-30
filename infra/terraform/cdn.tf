@@ -159,6 +159,10 @@ resource "aws_cloudfront_distribution" "site" {
       name  = "X-Origin-Verify"
       value = random_password.origin_secret.result
     }
+    custom_header {
+      name  = "X-Site-Region"
+      value = "uk"
+    }
   }
 
   origin {
@@ -174,6 +178,10 @@ resource "aws_cloudfront_distribution" "site" {
     custom_header {
       name  = "X-Origin-Verify"
       value = random_password.origin_secret.result
+    }
+    custom_header {
+      name  = "X-Site-Region"
+      value = "uk"
     }
   }
 

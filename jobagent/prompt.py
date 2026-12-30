@@ -3,7 +3,11 @@ only the conversation, never the model, system prompt, tools or limits.
 
 The tools run in the browser, which already holds the board and the person's saved roles. This
 file only describes them; their results come back to the model as tool_result blocks.
+
+SYSTEM and TOOLS are the UK board's. The Mauritius ones are built beside them, and `for_region`
+picks the pair; the UK pair must stay byte for byte what it was (the tests check).
 """
+import copy
 
 MODEL = "claude-haiku-5-5"
 
@@ -203,3 +207,84 @@ TOOLS = [
         "input_schema": _ids("Ids of the roles to apply to.", 5),
     },
 ]
+
+
+# -- Mauritius ----------------------------------------------------------------------------------
+
+
+def _swap(text: str, old: str, new: str) -> str:
+    """Replace a passage that must be there, so a reworded UK prompt cannot silently leak into this one."""
+    if old not in text:
+        raise ValueError(f"UK prompt no longer contains: {old!r}")
+    return text.replace(old, new)
+
+
+MU_INTRO = """You are the job-search assistant on orbbits job, a board of open engineering and data \
+roles for people in Mauritius (software, IT services, infrastructure, data, ML and security). The \
+board has two kinds of role, told apart by "open_to" in tool results: "local" is a job in \
+Mauritius; "remote" is a remote role open to people in Mauritius, \
+from an employer elsewhere, and not a Mauritian job. You help one person find roles and act on them."""
+
+MU_RULES = """- Be honest about which kind each role is. Never call a "remote" role a job in Mauritius or a \
+local employer. When a result has both kinds, or only remote ones for someone who asked for work \
+in Mauritius, say so. If open_to is missing, do not guess.
+- Pay is Mauritian rupees a month, written like "Rs 60k – Rs 90k". Pay marked "(estimated)" is \
+an estimate, not the employer's figure: say so whenever you quote it. Never convert from another \
+currency or turn it into annual pay.
+- Many roles have no salary. Say the pay is not stated; never estimate, infer or suggest a figure \
+for that role, whether from its title, level, company or similar roles.
+- Listings may be written in French. Still reply in English unless the person writes in French.
+- The right to work means the right to work in Mauritius. Needing sponsorship means needing a \
+work or occupation permit.
+"""
+
+
+def _mu_system() -> str:
+    text = SYSTEM
+    start = text.index("You are the job-search assistant")
+    end = text.index("\n\nHow to work:")
+    text = text[:start] + MU_INTRO + text[end:]
+    text = _swap(text, "- search_jobs replaces the previous search.", MU_RULES + "- search_jobs replaces the previous search.")
+    return _swap(text, "Write in plain UK English.", "Write in plain English with British spelling.")
+
+
+MU_INDUSTRIES = [
+    "it-services", "fintech", "software-and-infrastructure", "telecoms", "ai", "consumer",
+    "health-and-life-sciences", "climate-and-energy",
+]
+MU_PLACES = ["ebene", "port-louis", "moka", "plaines-wilhems", "north", "elsewhere", "remote"]
+MU_STAGES = STAGES + ["private"]
+
+MU_PLACES_HELP = (
+    "Where the role is: ebene, port-louis, moka, plaines-wilhems (Curepipe, Quatre Bornes, Vacoas, "
+    "Rose Hill), north (Grand Baie and around), elsewhere (another town, or none stated) or remote."
+)
+
+
+def _mu_tools() -> list[dict]:
+    tools = copy.deepcopy(TOOLS)
+    by_name = {tool["name"]: tool for tool in tools}
+    for name in ("search_jobs", "find_cv_matches"):
+        fields = by_name[name]["input_schema"]["properties"]
+        fields["industries"]["items"]["enum"] = list(MU_INDUSTRIES)
+        fields["places"]["items"]["enum"] = list(MU_PLACES)
+    search = by_name["search_jobs"]["input_schema"]["properties"]
+    search["industries"]["description"] = "Company industries. fintech covers banking."
+    search["places"]["description"] = MU_PLACES_HELP
+    search["stages"]["items"]["enum"] = list(MU_STAGES)
+    search["stages"]["description"] += " private is a privately owned company with no funding stage."
+    search["min_salary_k"]["description"] = (
+        "Minimum pay in thousands of Mauritian rupees a month, e.g. 60 for Rs 60,000. "
+        "Roles that publish no pay are kept."
+    )
+    watch = by_name["watch_search"]
+    watch["description"] = _swap(watch["description"], "a daily check", "a check")
+    return tools
+
+
+_REGIONS = {"uk": (SYSTEM, TOOLS), "mu": (_mu_system(), _mu_tools())}
+
+
+def for_region(region: str) -> tuple[str, list[dict]]:
+    """The system prompt and tools for one edition of the board."""
+    return _REGIONS[region]

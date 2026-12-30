@@ -32,21 +32,23 @@ class DynamoStore:
     """One item per account, keyed by Google's account id.
 
     Answers and saved roles are stored as JSON strings so their shape round-trips exactly.
+    `prefix` goes before the id in the table's key only, to keep an edition's accounts apart.
     """
 
-    def __init__(self, table_name: str, table=None):
+    def __init__(self, table_name: str, table=None, prefix: str = ""):
         if table is None:
             import boto3  # provided by the Lambda runtime
 
             table = boto3.resource("dynamodb").Table(table_name)
         self.table = table
+        self.prefix = prefix
 
     def get(self, sub: str) -> dict | None:
-        item = self.table.get_item(Key={"sub": sub}, ConsistentRead=True).get("Item")
+        item = self.table.get_item(Key={"sub": self.prefix + sub}, ConsistentRead=True).get("Item")
         if not item:
             return None
         return {
-            "sub": item["sub"],
+            "sub": sub,
             "email": item.get("email", ""),
             "name": item.get("name", ""),
             "preferences": json.loads(item.get("preferences") or "{}"),
@@ -59,7 +61,7 @@ class DynamoStore:
     def put(self, user: dict) -> None:
         self.table.put_item(
             Item={
-                "sub": user["sub"],
+                "sub": self.prefix + user["sub"],
                 "email": user.get("email", ""),
                 "name": user.get("name", ""),
                 "preferences": json.dumps(user.get("preferences") or {}),
@@ -71,4 +73,4 @@ class DynamoStore:
         )
 
     def delete(self, sub: str) -> None:
-        self.table.delete_item(Key={"sub": sub})
+        self.table.delete_item(Key={"sub": self.prefix + sub})

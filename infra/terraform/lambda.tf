@@ -27,8 +27,11 @@ data "aws_iam_policy_document" "sync" {
     resources = ["${aws_cloudwatch_log_group.lambda["sync"].arn}:*"]
   }
   statement {
-    actions   = ["s3:GetObject", "s3:PutObject"]
-    resources = ["${aws_s3_bucket.data.arn}/data/*", "${aws_s3_bucket.data.arn}/static/logos/*"]
+    actions = ["s3:GetObject", "s3:PutObject"]
+    resources = [
+      "${aws_s3_bucket.data.arn}/data/*", "${aws_s3_bucket.data.arn}/static/logos/*",
+      "${aws_s3_bucket.data.arn}/mu/data/*", "${aws_s3_bucket.data.arn}/mu/static/logos/*",
+    ]
   }
   statement {
     actions   = ["s3:ListBucket"]
@@ -154,6 +157,7 @@ resource "aws_lambda_function" "api" {
     variables = {
       GOOGLE_CLIENT_ID     = var.google_client_id
       SITE_ORIGIN          = "https://${var.domain_name}"
+      SITE_ORIGIN_MU       = "https://${var.mu_domain_name}"
       USERS_TABLE          = aws_dynamodb_table.users.name
       SESSION_SECRET_PARAM = aws_ssm_parameter.session_secret.name
       ORIGIN_SECRET_PARAM  = aws_ssm_parameter.origin_secret.name

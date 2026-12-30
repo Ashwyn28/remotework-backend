@@ -15,9 +15,21 @@ from .chat import Agent, Config, DynamoQuota, Limits
 
 logging.getLogger().setLevel(logging.INFO)
 
+# Each CloudFront distribution names its edition in this header, replacing anything the viewer sent.
+REGION_HEADER = "x-site-region"
 
-@lru_cache(maxsize=1)
-def _agent() -> Agent:
+
+def region_of(headers: dict[str, str]) -> str:
+    return "mu" if headers.get(REGION_HEADER) == "mu" else "uk"
+
+
+def site_origin(region: str) -> str:
+    return os.environ["SITE_ORIGIN_MU" if region == "mu" else "SITE_ORIGIN"]
+
+
+
+@lru_cache(maxsize=None)
+def _agent(region: str = "uk") -> Agent:
     import boto3
 
     ssm = boto3.client("ssm")
@@ -26,14 +38,21 @@ def _agent() -> Agent:
         return ssm.get_parameter(Name=os.environ[name], WithDecryption=True)["Parameter"]["Value"]
 
     config = Config(
-        site_origin=os.environ["SITE_ORIGIN"],
+        site_origin=site_origin(region),
         origin_secret=secret("ORIGIN_SECRET_PARAM"),
         limits=Limits(
             per_ip_per_day=int(os.environ.get("LIMIT_PER_IP_PER_DAY", "200")),
-            site_per_day=int(os.environ.get("LIMIT_SITE_PER_DAY", "4000")),
+            site_per_day=_site_limit(region),
         ),
+        region=region,
     )
     return Agent(config, DynamoQuota(os.environ["QUOTA_TABLE"]), client=_claude())
+
+
+def _site_limit(region: str) -> int:
+    if region == "mu":
+        return int(os.environ.get("LIMIT_SITE_PER_DAY_MU", "500"))
+    return int(os.environ.get("LIMIT_SITE_PER_DAY", "4000"))
 
 
 ANTHROPIC_AUDIENCE = "https://api.anthropic.com"
@@ -78,7 +97,7 @@ def handler(event, context, agent: Agent | None = None):
     headers = {name.lower(): value for name, value in (event.get("headers") or {}).items()}
     body = event.get("body") or ""
     raw = base64.b64decode(body) if event.get("isBase64Encoded") else body.encode()
-    reply = (agent or _agent()).handle(http["method"].upper(), headers, raw, viewer_ip(headers, http.get("sourceIp", "")))
+    reply = (agent or _agent(region_of(headers))).handle(http["method"].upper(), headers, raw, viewer_ip(headers, http.get("sourceIp", "")))
     import json
 
     return {
