@@ -254,11 +254,14 @@ def build(
                     full_descriptions[listing["id"]] = (digest, description)
                 else:
                     full_descriptions.pop(listing["id"], None)
-                    # a busy careers site can list a role without its text: keep the last text read
+                    # a busy careers site can list a role without its text: keep the last text
+                    # read, and the posted pay found in it, while it is the same job
                     before = previous_rows.get(listing["id"], {}) if region is MU else {}
-                    if before.get("description_digest"):
+                    if before.get("description_digest") and before["job_title"] == listing["job_title"]:
                         listing["description"] = before["description"]
                         listing["description_digest"] = before["description_digest"]
+                        if not listing["salary"] and not before.get("salary_estimated"):
+                            listing["salary"] = before["salary"]
                 listings.append(listing)
 
     # the same role can be listed twice by one company; keep one

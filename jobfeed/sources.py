@@ -400,8 +400,9 @@ def _workday_detail(role: Role, base: str, public: str, region: Region, confirm:
         info = get_json(base + role.url.removeprefix(public))["jobPostingInfo"]
     except (SourceError, KeyError, TypeError) as error:
         # a role that only its own page can place must not vanish because the site is busy:
-        # fail the company, so that it keeps yesterday's roles
-        if confirm and isinstance(error, SourceError) and "404" not in str(error):
+        # fail the company, so that it keeps yesterday's roles. The message starts with the
+        # URL, and a job number can contain 404, so match the whole status.
+        if confirm and isinstance(error, SourceError) and "HTTP Error 404" not in str(error):
             raise
         return None if confirm else role
     time.sleep(DETAIL_DELAY)
