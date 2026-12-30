@@ -208,9 +208,13 @@ class SalaryTests(unittest.TestCase):
         for title in ("Senior Data Engineer", "Cloud Engineer", "DevOps Engineer", "Développeur Java"):
             self.assertNotEqual(self.estimate("mid", title), "", title)
 
-    def test_only_software_data_and_infrastructure_engineering_is_estimated(self):
+    def test_it_support_has_its_own_lower_band(self):
+        for title in ("IT Helpdesk Technician", "System Administrator", "IT Officer"):
+            self.assertEqual(self.estimate("mid", title), "Rs 20k – Rs 40k", title)
+
+    def test_other_titles_outside_the_guide_get_no_estimate(self):
         for title in (
-            "IT Helpdesk Technician", "System Administrator", "Technical Support Engineer", "DevOps Consultant",
+            "Technical Support Engineer", "DevOps Consultant",
             "Consultant - Security Operations (Splunk Engineer)", "IT Manager", "Data Analyst", "Civil Engineer",
             "Mechanical Engineer",
         ):
