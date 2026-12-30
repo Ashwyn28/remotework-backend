@@ -262,6 +262,10 @@ def build(
                         listing["description_digest"] = before["description_digest"]
                         if not listing["salary"] and not before.get("salary_estimated"):
                             listing["salary"] = before["salary"]
+                        # some sites give the real posting date only with the text
+                        if not listing["posted_at_is_original"] and before.get("posted_at_is_original"):
+                            listing["posted_at"] = before["posted_at"]
+                            listing["posted_at_is_original"] = True
                 listings.append(listing)
 
     # the same role can be listed twice by one company; keep one
