@@ -394,7 +394,7 @@ def fetch_workday(board: str, region: Region = UK) -> list[Role]:
 def _workday_detail(role: Role, base: str, public: str, region: Region, confirm: bool) -> Role | None:
     """The role with the description and date from its own page, for engineering titles only
     (the board drops the rest). None when the page shows it is closed or elsewhere."""
-    if not role.url or not classify.is_engineering(role.title, region):
+    if not role.url or not classify.is_engineering(role.title, region, local=True):
         return None if confirm else role
     try:
         info = get_json(base + role.url.removeprefix(public))["jobPostingInfo"]
@@ -741,7 +741,7 @@ def fetch_successfactors(board: str, region: Region = UK) -> list[Role]:
             continue
         url = f"https://{host}{link}"
         posted, description = None, ""
-        if classify.is_engineering(title, region):
+        if classify.is_engineering(title, region, local=True):
             try:
                 page_markup = get_text(url)
             except SourceError:
@@ -767,6 +767,70 @@ def fetch_successfactors(board: str, region: Region = UK) -> list[Role]:
                 country=region.iso2,
                 salary="",
                 description=description,
+            )
+        )
+    return roles
+
+
+def fetch_frci(host: str, region: Region = MU) -> list[Role]:
+    """The openings FRCI, a Mauritian IT company, lists on its own page. It dates none of them.
+
+    Checked 2026-12-30: www.frci.net/robots.txt disallows only /umbraco/.
+    """
+    page = f"https://{host}/en/join-our-team"
+    markup = get_text(page)
+    blocks = markup.split('<div class="joblisting-acc-repeat">')[1:]
+    if not blocks and "joblisting" not in markup:
+        raise SourceError(f"{page}: page has changed shape")
+    roles = []
+    for block in blocks:
+        anchor = re.search(r'class="joblisting-acc-head" id="([^"]+)"', block)
+        title = plain_text(_element(block, '<div class="joblisting-acc-head-title"', "div"))
+        if not anchor or not title:
+            continue
+        found = re.search(r"Location:</strong>([^<]*)", block)
+        town = next((t for t in ("Phoenix", "Ebene", "Port Louis", "Moka") if found and t in found.group(1)), "")
+        url = f"{page}#{quote(anchor.group(1))}"
+        body = block[block.find('<div class="joblisting-acc-body') :]
+        role = _local_role(f"frci:{anchor.group(1)}", title, url, None, body, region)
+        roles.append(
+            replace(role, location=town or region.country, description=role.description.removeprefix("Description.").strip())
+        )
+    return roles
+
+
+def fetch_esokia(host: str, region: Region = MU) -> list[Role]:
+    """Esokia's own careers pages. It has offices in several countries, so a role counts as
+    local only when its page says "Maurice". It dates none of them.
+
+    Checked 2026-12-30: esokia.com/robots.txt disallows nothing.
+    """
+    listing = get_text(f"https://{host}/fr/carriere")
+    paths = sorted(set(re.findall(r'href="(/fr/carriere/[^"#?]+)"', listing)))
+    if not paths and "carriere" not in listing.lower():
+        raise SourceError(f"{host}: careers page has changed shape")
+    roles = []
+    for path in paths:
+        time.sleep(DETAIL_DELAY)
+        url = f"https://{host}{path}"
+        markup = get_text(url)
+        title = plain_text(_element(markup, '<h1 class="CareerSub_career-title', "h1"))
+        opening = re.search(r'<div class="CareerSub_location[^"]*"', markup)
+        place = plain_text(_element(markup, opening.group(0), "div")) if opening else ""
+        texts = [
+            plain_text(_element(markup[found.start() :], found.group(0), "div"))
+            for found in re.finditer(r'<div class="CareerSub_rich-text[^"]*"', markup)
+        ]
+        if not title:
+            continue
+        local = "maurice" in place.lower()
+        role = _local_role(f"esokia:{path.rsplit('/', 1)[-1]}", title, url, None, "", region)
+        roles.append(
+            replace(
+                role,
+                location=region.country if local else place,
+                country=region.iso2 if local else "",
+                description="\n\n".join(dict.fromkeys(filter(None, texts))),
             )
         )
     return roles
@@ -933,9 +997,11 @@ FETCHERS = {
     "wpjobs": fetch_wpjobs,
     "jobrss": fetch_jobrss,
     "teamtailor": fetch_teamtailor,
+    "frci": fetch_frci,
+    "esokia": fetch_esokia,
 }
 # fetchers that ask for one country, or read pay in its currency
-REGIONAL = {"lever", "ashby", "workday", "workable", "smartrecruiters", "recruitee", "oracle", "successfactors", "wpjobs", "jobrss", "teamtailor"}
+REGIONAL = {"lever", "ashby", "workday", "workable", "smartrecruiters", "recruitee", "oracle", "successfactors", "wpjobs", "jobrss", "teamtailor", "frci", "esokia"}
 
 
 def fetch(ats: str, board: str, region: Region = UK) -> list[Role]:

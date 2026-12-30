@@ -223,9 +223,23 @@ FRENCH_ENGINEERING_TITLE = re.compile(r"\b(d[ée]veloppeu(r|se)|ing[ée]nieure?)
 # ("Software Engineer - Finance transformation"), which the exclusions below would read as
 # a finance or consulting job.
 BUILDER_TITLE = re.compile(
-    r"\b(software|full[- ]?stack|\.net|java|back[- ]?end|front[- ]?end) (engineer|developer)\b|\(\w+ engineer\)",
+    r"(?<![\w])(software|full[- ]?stack|\.net|java|back[- ]?end|front[- ]?end) (engineer|developer)\b|\(\w+ engineer\)",
     re.I,
 )
+# Technical build-and-run jobs in Mauritius that the engineering words miss. Call-centre
+# "agent" and "customer service" titles are not here.
+IT_TITLE = re.compile(
+    r"\b((network|systems?|database|server|infrastructure|cloud|microsoft 365) (administrator|operator|implementer)|"
+    r"IT (officer|technician|support|help ?desk|operations|infrastructure)|help ?desk technician|"
+    r"field service engineer|infrastructure consultant|data (analyst|architecture)|data and ai transformation|"
+    r"cyber ?security|cyber transformation|information security|vapt|qa (tester|analyst)|test analyst|tester|"
+    r"(smart|process) automation|technicien informatique|analyste de donn[ée]es|testeur|cybers[ée]curit[ée])\b|"
+    r"\badministrat(eur|rice) (syst[èe]mes?|r[ée]seaux?)|"
+    r"\b(consultant|manager)\b.*\bcloud\b|\bcloud\b.*\b(consultant|manager|transformation)\b",
+    re.I,
+)
+# the same words in a title about selling, hiring, auditing or the money
+_NOT_IT = re.compile(r"\b(sales|commercial|recruit\w*|talent|marketing|audit\w*|finance|financial|payroll|compliance)\b", re.I)
 
 
 def category(title: str, department: str = "", region: Region = UK) -> str:
@@ -239,9 +253,12 @@ def category(title: str, department: str = "", region: Region = UK) -> str:
     return "engineering"
 
 
-def is_engineering(title: str, region: Region = UK) -> bool:
-    """True for engineering roles; the board shows nothing else."""
+def is_engineering(title: str, region: Region = UK, local: bool = False) -> bool:
+    """True for engineering roles; the board shows nothing else. For a job in Mauritius
+    (`local`), IT build-and-run titles count too."""
     if region is MU and BUILDER_TITLE.search(title):
+        return True
+    if region is MU and local and IT_TITLE.search(title) and not _NOT_IT.search(title):
         return True
     found = ENGINEERING_TITLE.search(title) or region is MU and FRENCH_ENGINEERING_TITLE.search(title)
     return bool(found) and not NOT_ENGINEERING.search(title)

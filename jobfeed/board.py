@@ -87,6 +87,19 @@ def load_region_companies(region: Region) -> list[dict]:
     return companies
 
 
+def collapse_remote(listings: list[dict]) -> list[dict]:
+    """One listing for a remote job advertised several times by a company under one title
+    (usually once per area): the newest is kept. Jobs in Mauritius are left alone."""
+    newest: dict[tuple[str, str], dict] = {}
+    for row in listings:
+        if row.get("open_to") == "remote":
+            key = (row["company"], " ".join(row["job_title"].lower().split()))
+            if key not in newest or (row.get("posted_at") or "") > (newest[key].get("posted_at") or ""):
+                newest[key] = row
+    kept = {row["id"] for row in newest.values()}
+    return [row for row in listings if row.get("open_to") != "remote" or row["id"] in kept]
+
+
 def role_id(source_id: str) -> str:
     """Stable across syncs, so a saved role still points at the same listing tomorrow."""
     return hashlib.sha256(source_id.encode()).hexdigest()[:16]
@@ -222,7 +235,7 @@ def build(
                     result.skipped += 1
                     continue
                 category = classify.category(role.title, role.department, region)
-                if not classify.is_engineering(role.title, region) or not category:
+                if not classify.is_engineering(role.title, region, local=open_to == "local") or not category:
                     result.not_engineering += 1
                     result.local_not_engineering += open_to == "local"
                     continue
@@ -250,6 +263,11 @@ def build(
         rank = rank_by_industry[company["industry"]] = rank_by_industry.get(company["industry"], 0) + 1
         stem = slugify(company["name"])
         entries[company["name"]] = company_entry(company, rank, logos.get(stem))
+
+    if region is MU:
+        unique = collapse_remote(unique)
+        with_roles = {listing["company"] for listing in unique}
+        companies = [c for c in companies if not c.get("remote_only") or slugify(c["name"]) in with_roles]
 
     # newest first; roles without a posting date go last
     unique.sort(key=lambda row: row.get("posted_at") or "", reverse=True)
