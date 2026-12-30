@@ -40,6 +40,19 @@ MU_PLACES = re.compile(
     re.I,
 )
 MU_COUNTRIES = {"mauritius", "mu", "mus"}
+# the country itself, which no other country field can overrule
+MU_NAMED = re.compile(r"\b(mauritius|mauritian|[iî]le maurice)\b", re.I)
+# a remote job whose text says where its holder must live
+_ELSEWHERE = (
+    r"(?:the )?(?:EU|European Union|EEA|UK|United Kingdom|US|U\.S\.|USA|United States|Europe|Canada|Americas)"
+    r"(?![\w])(?! (?:or|and) )(?: (?:region|time ?zones?))?"
+)
+_MUST_LIVE = r"(?:located|based|resident|residing|reside|live|living) (?:in|within) "
+RESIDENCY = re.compile(
+    rf"\b(?:must|need to|needs to|required to|have to|should|you are|you're|you’re) (?:be )?(?:currently )?{_MUST_LIVE}{_ELSEWHERE}"
+    rf"|^[^\w\n]*{_MUST_LIVE}{_ELSEWHERE}[^\w\n]*$",
+    re.I | re.M,
+)
 # remote roles someone in Mauritius can do: the location must say so
 WORLD_WORDS = re.compile(r"\b(worldwide|world[- ]wide|global(ly)?|anywhere)\b", re.I)
 OPEN_WORDS = re.compile(r"\b(worldwide|world[- ]wide|global(ly)?|anywhere|emea|africa)\b", re.I)
@@ -79,13 +92,12 @@ def _open_to_remote(role: Role) -> bool:
 def mauritius(role: Role) -> str:
     """"local" for a job in Mauritius, "remote" for a remote one open to people there, else ""."""
     country = role.country.strip().lower()
-    if country in MU_COUNTRIES:
+    if country in MU_COUNTRIES or MU_NAMED.search(role.location):
         return "local"
-    place = MU_PLACES.search(role.location)
-    # a town name is overruled by a site saying the role is in another country
-    if place and (not country or place.group(1).lower() in ("mauritius", "mauritian")):
+    # a town name alone is overruled by a site saying the role is in another country
+    if not country and MU_PLACES.search(role.location):
         return "local"
-    return "remote" if _open_to_remote(role) else ""
+    return "remote" if _open_to_remote(role) and not RESIDENCY.search(role.description) else ""
 
 
 def arrangement(role: Role) -> str:
@@ -177,11 +189,15 @@ SENIORITY_RULES = [
 
 
 FRENCH_JUNIOR = re.compile(r"\b(stagiaire|d[ée]butante?)\b", re.I)
+# Mauritian firms' grade below manager, and an aide to a senior
+_ASSISTANT_GRADE = re.compile(r"\bassistant (\w+ )?manager\b|\bassistant to (the )?(senior|manager)\b", re.I)
 
 
 def seniority(title: str, region: Region = UK) -> str:
     if region is MU and FRENCH_JUNIOR.search(title):
         return "junior"
+    if region is MU and _ASSISTANT_GRADE.search(title):
+        return "mid"
     for level, pattern in SENIORITY_RULES:
         if level == "senior" and PEOPLE_MANAGER.search(IC_MANAGER.sub("", title)):
             return "manager"  # "Senior Machine Learning Manager" manages people
@@ -230,16 +246,40 @@ BUILDER_TITLE = re.compile(
 # "agent" and "customer service" titles are not here.
 IT_TITLE = re.compile(
     r"\b((network|systems?|database|server|infrastructure|cloud|microsoft 365) (administrator|operator|implementer)|"
-    r"IT (officer|technician|support|help ?desk|operations|infrastructure)|help ?desk technician|"
-    r"field service engineer|infrastructure consultant|data (analyst|architecture)|data and ai transformation|"
-    r"cyber ?security|cyber transformation|information security|vapt|qa (tester|analyst)|test analyst|tester|"
-    r"(smart|process) automation|technicien informatique|analyste de donn[ée]es|testeur|cybers[ée]curit[ée])\b|"
+    r"IT (officer|technician|support|help ?desk|operations|infrastructure|manager)|head of IT|help ?desk technician|"
+    r"field service engineer|(IT|core|cloud) infrastructure consultant|data (analyst|architecture)|"
+    r"devops consultant|SOC analyst|DBA|technical support (engineer|technician)|"
+    r"cyber ?security|cyber transformation|information security|vapt|qa (tester|analyst)|test analyst|"
+    r"(software|test|automation) tester|(smart|process) automation|"
+    r"technicien(ne)? informatique|(ing[ée]nieure?|technicien(ne)?) (de |en )?support|"
+    r"analyste de donn[ée]es|testeur|cybers[ée]curit[ée])\b|"
     r"\badministrat(eur|rice) (syst[èe]mes?|r[ée]seaux?)|"
     r"\b(consultant|manager)\b.*\bcloud\b|\bcloud\b.*\b(consultant|manager|transformation)\b",
     re.I,
 )
-# the same words in a title about selling, hiring, auditing or the money
-_NOT_IT = re.compile(r"\b(sales|commercial|recruit\w*|talent|marketing|audit\w*|finance|financial|payroll|compliance)\b", re.I)
+# the same words in a title about selling, hiring, auditing, money or looking after clients
+_NOT_IT = re.compile(
+    r"\b(sales|commercial|recruit\w*|talent|marketing|audit\w*|finance|financial|payroll|compliance|"
+    r"accounting|customer|kitchen|(project|program|programme|product|delivery|relationship|account) manager)\b",
+    re.I,
+)
+
+
+# the only Mauritius titles a pay guide can speak for: building software, data and infrastructure
+_PAY_WORK = re.compile(
+    r"(?<![\w])(software|developer|d[ée]veloppeu(r|se)|programmer|full[- ]?stack|back[- ]?end|front[- ]?end|"
+    r"\.net|java|data (engineer|scien\w*)|machine learning|ml ?ops|devops|devsecops|sre|site reliability|"
+    r"cloud|infrastructure|platform|network|systems?|database|security|automation|qa|test)(?![\w])",
+    re.I,
+)
+_NO_PAY_WORK = re.compile(r"\b(consult\w*|support|help ?desk)\b", re.I)
+
+
+def pay_estimable(title: str) -> bool:
+    """True when a Mauritius role may be given an estimated range: an engineering title in its
+    own right (not one admitted only as an IT job) about software, data or infrastructure, and
+    neither support nor consulting."""
+    return bool(is_engineering(title, MU) and _PAY_WORK.search(title) and not _NO_PAY_WORK.search(title))
 
 
 def category(title: str, department: str = "", region: Region = UK) -> str:

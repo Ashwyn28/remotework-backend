@@ -724,7 +724,8 @@ def fetch_successfactors(board: str, region: Region = UK) -> list[Role]:
     for page in range(MAX_PAGES):
         markup = get_text(f"{base}/search/?q=&locationsearch={quote(region.country)}&startrow={page * SUCCESSFACTORS_PAGE}")
         rows = markup.split('<tr class="data-row')[1:]
-        if not page and not rows and "jobTitle" not in markup and "search" not in markup.lower():
+        # an empty result is real only when the site's own "no open positions" box says so
+        if not page and not rows and 'id="noresults"' not in markup:
             raise SourceError(f"{base}: search page has changed shape")
         before = len(links)
         for row in rows:
@@ -772,6 +773,9 @@ def fetch_successfactors(board: str, region: Region = UK) -> list[Role]:
     return roles
 
 
+_NO_VACANCIES = re.compile(r"\bno (current |open )?(vacanc(y|ies)|openings?|positions?)\b", re.I)
+
+
 def fetch_frci(host: str, region: Region = MU) -> list[Role]:
     """The openings FRCI, a Mauritian IT company, lists on its own page. It dates none of them.
 
@@ -780,8 +784,6 @@ def fetch_frci(host: str, region: Region = MU) -> list[Role]:
     page = f"https://{host}/en/join-our-team"
     markup = get_text(page)
     blocks = markup.split('<div class="joblisting-acc-repeat">')[1:]
-    if not blocks and "joblisting" not in markup:
-        raise SourceError(f"{page}: page has changed shape")
     roles = []
     for block in blocks:
         anchor = re.search(r'class="joblisting-acc-head" id="([^"]+)"', block)
@@ -796,6 +798,9 @@ def fetch_frci(host: str, region: Region = MU) -> list[Role]:
         roles.append(
             replace(role, location=town or region.country, description=role.description.removeprefix("Description.").strip())
         )
+    # an empty result is real only when the page itself says nothing is open
+    if not roles and not _NO_VACANCIES.search(markup):
+        raise SourceError(f"{page}: page has changed shape")
     return roles
 
 
@@ -807,8 +812,6 @@ def fetch_esokia(host: str, region: Region = MU) -> list[Role]:
     """
     listing = get_text(f"https://{host}/fr/carriere")
     paths = sorted(set(re.findall(r'href="(/fr/carriere/[^"#?]+)"', listing)))
-    if not paths and "carriere" not in listing.lower():
-        raise SourceError(f"{host}: careers page has changed shape")
     roles = []
     for path in paths:
         time.sleep(DETAIL_DELAY)
@@ -833,6 +836,9 @@ def fetch_esokia(host: str, region: Region = MU) -> list[Role]:
                 description="\n\n".join(dict.fromkeys(filter(None, texts))),
             )
         )
+    # the page counts its own openings ("3 Postes à pourvoir"): only its 0 means none
+    if not roles and not re.search(r">\s*0(?:\s|<!-- -->)*Postes? à pourvoir", listing):
+        raise SourceError(f"{host}: careers page has changed shape")
     return roles
 
 
