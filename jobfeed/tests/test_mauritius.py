@@ -124,6 +124,8 @@ class LocationTests(unittest.TestCase):
         for text in (
             "This is a remote role based in the EMEA region", "Our company is based in the UK and hires everywhere.",
             "You must be located in the EU or EMEA.", "You must be based in Europe or Africa.",
+            "You are based in Europe, the Middle East or Africa",
+            "Must be located in Europe, Middle East or Africa (EMEA)",
         ):
             with self.subTest(text=text):
                 self.assertEqual(classify.mauritius(role("Home based - EMEA", description=text)), "remote")
@@ -246,6 +248,18 @@ class FetcherTests(unittest.TestCase):
         self.assertEqual((found.country, found.location, found.description), ("MU", "Moka", "Code."))
         self.assertTrue(get.call_args_list[2].args[0].endswith("/wday/cxs/pwc/Site/job/Moka/A_1"))
 
+    def test_workday_does_not_drop_a_role_when_the_site_is_busy(self):
+        facets = {"facets": [{"facetParameter": "locations", "values": [{"descriptor": "Moka", "id": "moka"}]}]}
+        page = {"total": 1, "jobPostings": [{"title": "Software Engineer", "externalPath": "/job/Moka/A_1"}]}
+        for reply, expected in (("HTTP Error 429", SourceError), ("HTTP Error 404", None)):
+            with mock.patch.object(sources, "get_json", side_effect=[facets, page, SourceError(reply)]), \
+                    mock.patch.object(sources.time, "sleep"):
+                if expected:
+                    with self.assertRaises(expected):
+                        sources.fetch("workday", "x.wd3:x:Site:Moka", MU)
+                else:
+                    self.assertEqual(sources.fetch("workday", "x.wd3:x:Site:Moka", MU), [])
+
     def test_workday_reads_every_page_outside_the_uk(self):
         facets = {"facets": [{"facetParameter": "locationCountry", "values": [{"descriptor": "Mauritius", "id": "mu"}]}]}
 
@@ -308,6 +322,25 @@ class FetcherTests(unittest.TestCase):
         with mock.patch.object(sources, "_request", return_value=feed):
             (found,) = sources.fetch("jobrss", "x.mu:jobs", MU)
         self.assertEqual((found.title, found.description, found.url), ("Java Developer", "Java.", "https://x.mu/jobs/java/"))
+
+
+class ClosingDateTests(unittest.TestCase):
+    def test_expired_openings_are_dropped(self):
+        def item(slug, day):
+            return (f'<div class="job-offer-item-wrapper technology"><a href="https://x.mu/job/{slug}/">More</a>'
+                    f'<p>Closing date:  {day:%B %d, %Y}</p></div>')
+
+        today = datetime.now(timezone.utc)
+        page = item("open", today) + item("shut", today - timedelta(days=1))
+        posted = today.strftime("%a, %d %b %Y %H:%M:%S +0000")
+        feed = ("<rss><channel>" + "".join(
+            f"<item><title>{slug}</title><link>https://x.mu/job/{slug}/</link><pubDate>{posted}</pubDate></item>"
+            for slug in ("open", "shut")) + "</channel></rss>").encode()
+        with mock.patch.object(sources, "get_text", return_value=page), \
+                mock.patch.object(sources, "_request", return_value=feed):
+            self.assertEqual([r.title for r in sources.fetch("jobrss", "x.mu:job:closing", MU)], ["open"])
+        with mock.patch.object(sources, "get_text", return_value="<p>new layout</p>"), self.assertRaises(SourceError):
+            sources.fetch("jobrss", "x.mu:job:closing", MU)
 
 
 class TeamtailorTests(unittest.TestCase):
@@ -428,6 +461,19 @@ class BoardTests(unittest.TestCase):
         (row,) = json.loads(store.read(board.BOARD_KEY))["listings"]
         self.assertEqual((row["salary"], row["salary_estimated"]), ("", False))
 
+    def test_a_hiring_company_must_be_named_when_the_list_asks(self):
+        companies = [{**self.COMPANIES[0], "hiring_entity": "Local Tech Ltd"}]
+        store = DirStore(tempfile.mkdtemp())
+        store.write("static/logos/local-co.png", b"png", "image/png", "")
+        found = [
+            role("Ebene", "Software Engineer", description="Local Tech\u00a0Ltd is hiring."),
+            role("Ebene", "Network Administrator", description="The group is hiring."),
+        ]
+        with mock.patch.object(board, "fetch", return_value=found):
+            board.build(store, companies, region=MU)
+        rows = json.loads(store.read(board.BOARD_KEY))["listings"]
+        self.assertEqual([row["job_title"] for row in rows], ["Software Engineer"])
+
     def test_a_remote_job_listed_twice_is_shown_once(self):
         result, data = self.build({
             "local": [role("Ebene", "Software Engineer"), role("Moka", "Software Engineer", country="MU")],
@@ -478,6 +524,8 @@ class BoardTests(unittest.TestCase):
 class CompanyListTests(unittest.TestCase):
     def test_every_company_fact_names_its_source(self):
         for company in board.load_companies(board.MU_COMPANIES_FILE):
+            if company.get("hiring_entity"):
+                self.assertTrue(company["sources"]["hiring_entity"].startswith("https://"), company["name"])
             for fact in ("description", "location", "stage"):
                 source = company.get("sources", {}).get(fact, "")
                 self.assertEqual(bool(company[fact]), source.startswith("https://"), f"{company['name']}: {fact}")
