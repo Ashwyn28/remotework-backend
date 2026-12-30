@@ -474,6 +474,19 @@ class BoardTests(unittest.TestCase):
         rows = json.loads(store.read(board.BOARD_KEY))["listings"]
         self.assertEqual([row["job_title"] for row in rows], ["Software Engineer"])
 
+    def test_a_role_listed_without_its_text_keeps_the_last_text(self):
+        companies = [self.COMPANIES[0]]
+        store = DirStore(tempfile.mkdtemp())
+        store.write("static/logos/local-co.png", b"png", "image/png", "")
+        rows = []
+        for text in ("Build things.", ""):
+            with mock.patch.object(board, "fetch", return_value=[role("Ebene", "Software Engineer", description=text)]):
+                board.build(store, companies, region=MU)
+            rows += json.loads(store.read(board.BOARD_KEY))["listings"]
+        self.assertEqual(rows[0]["description"], "Build things.")
+        self.assertEqual(rows[1]["description_digest"], rows[0]["description_digest"])
+        self.assertEqual(rows[1]["description"], "Build things.")
+
     def test_a_remote_job_listed_twice_is_shown_once(self):
         result, data = self.build({
             "local": [role("Ebene", "Software Engineer"), role("Moka", "Software Engineer", country="MU")],
