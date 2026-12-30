@@ -43,9 +43,9 @@ class RegionTest(unittest.TestCase):
         client = FakeClient()
         ask(agent("mu", client))
         system, tools = client.calls[0]["system"], client.calls[0]["tools"]
-        for expected in ("Mauritius", "rupees a month", '"open_to"', "worldwide remote", "(estimated)", "occupation permit"):
+        for expected in ("Mauritius", "rupees a month", '"open_to"', "remote role open to people in Mauritius", "Say the pay is not stated", "(estimated)", "occupation permit"):
             self.assertIn(expected, system)
-        for wrong in ("in the UK", "trading firms", "every morning", "UK English"):
+        for wrong in ("in the UK", "trading firms", "every morning", "UK English", "worldwide"):
             self.assertNotIn(wrong, system)
         text = json.dumps(tools)
         for wrong in ("london", "magnificent", "pounds", "daily"):
