@@ -114,8 +114,11 @@ def company_entry(company: dict, rank: int, logo: str | None) -> dict:
 
 def listing_entry(role: Role, company_id: str, today: str, region: Region = UK, open_to: str = "") -> dict:
     location = role.location
-    if open_to == "local" and "mauritius" not in location.lower():
-        location = f"{location}, {region.country}" if location else region.country
+    if open_to == "local":
+        # a role also offered elsewhere lists its Mauritius office first
+        location = "; ".join(sorted(location.split("; "), key=lambda place: not classify.MU_PLACES.search(place)))
+        if "mauritius" not in location.lower():
+            location = f"{location}, {region.country}" if location else region.country
     # "Rs" alone also means Indian or Pakistani rupees, so a remote role must say MUR
     pay_text = role.description if open_to != "remote" or "MUR" in role.description else ""
     entry = {

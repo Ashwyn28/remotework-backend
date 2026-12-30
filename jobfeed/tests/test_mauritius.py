@@ -269,6 +269,10 @@ class BoardTests(unittest.TestCase):
         # a remote-only employer with nothing open is left off
         self.assertEqual([c["id"] for c in data["companies"]], ["local-co", "far-co"])
 
+    def test_the_mauritius_office_is_listed_first(self):
+        entry = board.listing_entry(role("Malaga, Spain; Ebene, Mauritius"), "x", "2026-12-30", MU, "local")
+        self.assertEqual(entry["region"], "Ebene, Mauritius; Malaga, Spain")
+
     def test_the_uk_board_has_no_open_to_field(self):
         entry = board.listing_entry(role("London"), "x", "2026-12-30")
         self.assertNotIn("open_to", entry)
