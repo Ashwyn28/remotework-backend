@@ -82,6 +82,26 @@ class LocationTests(unittest.TestCase):
         self.assertEqual(classify.category("Senior Developer Relations, Twitter Brand Rep", region=MU), "")
         self.assertEqual(classify.seniority("Développeur stagiaire", MU), "junior")
 
+    def test_it_build_and_run_titles_count_for_jobs_in_mauritius(self):
+        for title in (
+            "Network Administrator", "System Administrator", "IT Officer", "IT Helpdesk Technician", "Data Analyst",
+            "Senior Systems Operator", "Systems Implementer", "Core Infrastructure Consultant", "Field Service Engineer",
+            "Manager - Cloud - Tech Consulting", "Consultant - VAPT - Technology Consulting", "Smart Automation Consultant",
+            "Associate Information Security Officer", "Administrateur Système", "Testeur QA",
+            "Assistant to Senior Consultant - Full Stack .NET Developer - Consulting",
+        ):
+            with self.subTest(title=title):
+                self.assertTrue(classify.is_engineering(title, MU, local=True))
+                self.assertFalse(classify.is_engineering(title, UK, local=True))
+        for title in (
+            "IT Service Desk Agent (French Speaking)", "IT Customer Service Analyst", "Payroll Senior Analyst",
+            "Financial Analyst", "Security Compliance Analyst", "Cloud Sales Manager", "IT Recruiter",
+            "Service Delivery Manager", "Business Analyst",
+        ):
+            with self.subTest(title=title):
+                self.assertFalse(classify.is_engineering(title, MU, local=True))
+        self.assertFalse(classify.is_engineering("Network Administrator", MU))  # not for remote roles
+
     def test_french_titles_count_only_for_mauritius(self):
         for title in ("Développeur Java", "Ingénieur DevOps", "Développeuse Full Stack"):
             self.assertTrue(classify.is_engineering(title, MU), title)
@@ -277,6 +297,39 @@ class BoardTests(unittest.TestCase):
             self.assertEqual((rows[title]["salary"], rows[title]["salary_estimated"]), ("", False))
         # a remote-only employer with nothing open is left off
         self.assertEqual([c["id"] for c in data["companies"]], ["local-co", "far-co"])
+
+    def test_a_remote_job_listed_twice_is_shown_once(self):
+        result, data = self.build({
+            "local": [role("Ebene", "Software Engineer"), role("Moka", "Software Engineer", country="MU")],
+            "far": [
+                role("Home based - EMEA", "Backend Engineer", posted_at=datetime(2026, 1, 1, tzinfo=timezone.utc)),
+                role("Home based - Worldwide", "Backend  Engineer"),
+            ],
+        })
+        rows = [(row["open_to"], row["region"]) for row in data["listings"]]
+        self.assertEqual(result.roles, 3)
+        self.assertEqual([r for r in rows if r[0] == "remote"], [("remote", "Home based - Worldwide")])
+
+    def test_frci_and_esokia_pages(self):
+        frci = """<div class="joblisting-acc-repeat"><div class="joblisting-acc-head" id="software-engineer">
+            <div class="joblisting-acc-head-title">Software Engineer </div></div>
+            <div class="joblisting-acc-body"><p>Description.</p><p>Build.</p><strong>Location:</strong> Phoenix</div></div>"""
+        with mock.patch.object(sources, "get_text", return_value=frci):
+            (found,) = sources.fetch("frci", "www.frci.net", MU)
+        self.assertEqual((found.title, found.location, classify.mauritius(found)), ("Software Engineer", "Phoenix", "local"))
+        self.assertTrue(found.url.endswith("/en/join-our-team#software-engineer"))
+        listing = '<a href="/fr/carriere/dev">x</a><a href="/fr/carriere/other">y</a>'
+
+        def page(place):
+            return (f'<h1 class="CareerSub_career-title__a heading-1">Développeur</h1>'
+                    f'<div class="CareerSub_location__b"><svg></svg>{place}</div>'
+                    f'<div class="CareerSub_rich-text__c"><p>Coder.</p></div>')
+
+        replies = [listing, page("Maurice"), page("Madagascar")]
+        with mock.patch.object(sources, "get_text", side_effect=replies), mock.patch.object(sources.time, "sleep"):
+            here, there = sources.fetch("esokia", "esokia.com", MU)
+        self.assertEqual((here.country, here.location, here.description), ("MU", "Mauritius", "Coder."))
+        self.assertEqual((classify.mauritius(there), there.location), ("", "Madagascar"))
 
     def test_the_mauritius_office_is_listed_first(self):
         entry = board.listing_entry(role("Malaga, Spain; Ebene, Mauritius"), "x", "2026-12-30", MU, "local")
