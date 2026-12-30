@@ -89,6 +89,10 @@ class LocationTests(unittest.TestCase):
             "Manager - Cloud - Tech Consulting", "Consultant - VAPT - Technology Consulting", "Smart Automation Consultant",
             "Associate Information Security Officer", "Administrateur Système", "Testeur QA",
             "Assistant to Senior Consultant - Full Stack .NET Developer - Consulting",
+            "DevOps Consultant", "SOC Analyst", "Technical Support Engineer", "Oracle DBA", "Ingénieur support",
+            "Technicien support informatique", "IT Manager", "Head of IT", "Software Tester", "QA Automation Tester",
+            "Manager - Cloud & Digital Transformation",
+            "Senior Manager / Associate Director - Cyber Transformation&Resilience",
         ):
             with self.subTest(title=title):
                 self.assertTrue(classify.is_engineering(title, MU, local=True))
@@ -97,6 +101,9 @@ class LocationTests(unittest.TestCase):
             "IT Service Desk Agent (French Speaking)", "IT Customer Service Analyst", "Payroll Senior Analyst",
             "Financial Analyst", "Security Compliance Analyst", "Cloud Sales Manager", "IT Recruiter",
             "Service Delivery Manager", "Business Analyst",
+            "Project Manager - Cloud Migration", "Client Relationship Manager, Cloud", "Manager, Customer Service (Cloud)",
+            "Consultant - Cloud Accounting", "Cloud Kitchen Manager", "Taste Tester", "Infrastructure Consultant (Roads)",
+            "Assistant Manager - Data and AI Transformation - Tech Consulting - EY Mauritius", "Head of IT Sales",
         ):
             with self.subTest(title=title):
                 self.assertFalse(classify.is_engineering(title, MU, local=True))
@@ -120,6 +127,11 @@ class LocationTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(classify.mauritius(role("Home based - EMEA", description=text)), "remote")
+
+    def test_assistant_grades_are_below_manager_and_senior(self):
+        for title in ("Assistant Manager - Technology", "Assistant to Senior Consultant - .NET Developer"):
+            self.assertEqual(classify.seniority(title, MU), "mid", title)
+        self.assertEqual(classify.seniority("Assistant Manager - Technology"), "manager")  # UK unchanged
 
     def test_french_titles_count_only_for_mauritius(self):
         for title in ("Développeur Java", "Ingénieur DevOps", "Développeuse Full Stack"):
@@ -185,7 +197,7 @@ class SalaryTests(unittest.TestCase):
         self.assertEqual(sources.salary_text(60000, 90000, "GBP", "year", MU), "")
         self.assertEqual(sources.salary_text(100, 200, "MUR", "hour", MU), "")
 
-    def estimate(self, level, title=""):
+    def estimate(self, level, title="Software Engineer"):
         return salary.estimate(level, "engineering", "x", "ai", "Ebene", market=MU, title=title)
 
     def test_estimates_follow_the_published_guide(self):
@@ -193,8 +205,17 @@ class SalaryTests(unittest.TestCase):
             [self.estimate(level) for level in ("junior", "mid", "senior", "staff")],
             ["Rs 25k – Rs 40k", "Rs 45k – Rs 70k", "Rs 80k – Rs 150k", "Rs 80k – Rs 150k"],
         )
-        self.assertEqual(self.estimate("mid", "IT Helpdesk Technician"), "Rs 20k – Rs 40k")
-        self.assertEqual(self.estimate("mid", "System Administrator"), "Rs 20k – Rs 40k")
+        for title in ("Senior Data Engineer", "Cloud Engineer", "DevOps Engineer", "Développeur Java"):
+            self.assertNotEqual(self.estimate("mid", title), "", title)
+
+    def test_only_software_data_and_infrastructure_engineering_is_estimated(self):
+        for title in (
+            "IT Helpdesk Technician", "System Administrator", "Technical Support Engineer", "DevOps Consultant",
+            "Consultant - Security Operations (Splunk Engineer)", "IT Manager", "Data Analyst", "Civil Engineer",
+            "Mechanical Engineer",
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(self.estimate("mid", title), "")
 
     def test_no_published_figure_means_no_estimate(self):
         self.assertEqual(self.estimate("manager"), "")
@@ -312,6 +333,26 @@ class ChangedPageTests(unittest.TestCase):
             self.assertEqual(sources.fetch("successfactors", "careers.ey.com:ey", MU), [])
 
 
+    def test_frci_and_esokia_say_when_their_layout_changes(self):
+        for name, board_name, page in (
+            ("frci", "www.frci.net", '<div class="joblisting-new">Engineer</div>'),
+            ("esokia", "esokia.com", '<a href="/fr/jobs/dev">x</a><h2>3<!-- --> <!-- -->Postes à pourvoir</h2> carriere'),
+        ):
+            with self.subTest(name=name), mock.patch.object(sources, "get_text", return_value=page):
+                with self.assertRaises(SourceError):
+                    sources.fetch(name, board_name, MU)
+        listing = '<a href="/fr/carriere/dev">x</a>'
+        with mock.patch.object(sources, "get_text", side_effect=[listing, "<h1>new layout</h1>"]), \
+                mock.patch.object(sources.time, "sleep"), self.assertRaises(SourceError):
+            sources.fetch("esokia", "esokia.com", MU)
+        for name, board_name, page in (
+            ("frci", "www.frci.net", "<p>There are no current vacancies.</p>"),
+            ("esokia", "esokia.com", "<h2>0<!-- --> <!-- -->Postes à pourvoir</h2>"),
+        ):
+            with self.subTest(name=name), mock.patch.object(sources, "get_text", return_value=page):
+                self.assertEqual(sources.fetch(name, board_name, MU), [])
+
+
 class BoardTests(unittest.TestCase):
     COMPANIES = [
         {"name": "Local Co", "industry": "telecoms", "ats": "greenhouse", "board": "local", "website": "https://l.example"},
@@ -321,7 +362,7 @@ class BoardTests(unittest.TestCase):
          "remote_only": True},
     ]
 
-    def build(self, roles):
+    def build(self, roles, **options):
         store = DirStore(tempfile.mkdtemp())
         for stem in ("local-co", "far-co"):
             store.write(f"static/logos/{stem}.png", b"png", "image/png", "")
@@ -332,7 +373,7 @@ class BoardTests(unittest.TestCase):
 
         with mock.patch.object(board, "fetch", side_effect=fake_fetch), \
                 mock.patch.object(board, "find_logo", return_value=None):
-            result = board.build(store, self.COMPANIES, workers=2, region=MU)
+            result = board.build(store, self.COMPANIES, workers=2, region=MU, **options)
         return result, json.loads(store.read(board.BOARD_KEY))
 
     def test_local_and_remote_roles_are_told_apart(self):
@@ -347,7 +388,7 @@ class BoardTests(unittest.TestCase):
                 role("Home based - EMEA", "Platform Engineer", description="Pay Rs 90,000 a month (India)"),
                 role("Remote - Worldwide", "Account Manager"),
             ],
-        })
+        }, estimate_pay=True)
 
         self.assertEqual((result.roles, result.skipped, result.not_engineering, result.local_not_engineering), (3, 1, 2, 1))
         self.assertEqual(data["region"], "mu")
@@ -360,6 +401,28 @@ class BoardTests(unittest.TestCase):
             self.assertEqual((rows[title]["salary"], rows[title]["salary_estimated"]), ("", False))
         # a remote-only employer with nothing open is left off
         self.assertEqual([c["id"] for c in data["companies"]], ["local-co", "far-co"])
+
+    def test_pay_is_not_estimated_unless_asked(self):
+        _, data = self.build({"local": [
+            role("Ebene", "Senior Software Engineer"),
+            role("Ebene", "Software Engineer", description="Salary: Rs 60,000 per month"),
+        ]})
+        self.assertEqual(
+            {row["job_title"]: (row["salary"], row["salary_estimated"]) for row in data["listings"]},
+            {"Senior Software Engineer": ("", False), "Software Engineer": ("Rs 60k", False)},
+        )
+
+    def test_an_estimate_from_an_earlier_sync_is_dropped(self):
+        store = DirStore(tempfile.mkdtemp())
+        store.write("static/logos/local-co.png", b"png", "image/png", "")
+        companies = self.COMPANIES[:1]
+        found = [role("Ebene", "Senior Software Engineer")]
+        with mock.patch.object(board, "fetch", return_value=found):
+            board.build(store, companies, region=MU, estimate_pay=True)
+        with mock.patch.object(board, "fetch", side_effect=SourceError("down")):
+            board.build(store, companies, region=MU)
+        (row,) = json.loads(store.read(board.BOARD_KEY))["listings"]
+        self.assertEqual((row["salary"], row["salary_estimated"]), ("", False))
 
     def test_a_remote_job_listed_twice_is_shown_once(self):
         result, data = self.build({

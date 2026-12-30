@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from . import classify
 from .regions import MU, UK, Region
 
 LOW, HIGH = 15_000, 500_000  # plausible annual base pay in pounds
@@ -207,14 +208,14 @@ def _rupees_from_text(description: str) -> str:
 
 
 # Monthly pay in Mauritius, in thousands of rupees, taken from published guides (each page
-# read 2026-12-30). Only levels a guide covers are estimated; there is none for managers, so
-# those roles show no pay. The guides are general market figures, not employer data.
+# read 2026-12-30). These bands are weakly sourced: general articles about the market, not
+# employer data or a salary survey, and they disagree widely. The board therefore shows them
+# only when a sync asks for it (`--estimate-pay`). There is no band for managers.
 #
 # jobs.mu, "Salary Guide Mauritius 2026", the lower and more detailed of the two:
 #   https://www.jobs.mu/advice/salary-guide-mauritius-2026-what-you-should-be-earning-by-industry/
 #   "Junior Developer 25,000 - 40,000", "Mid-Level Developer 45,000 - 70,000",
-#   "Senior Developer / Architect 80,000 - 150,000+", "IT Support / Systems Administrator
-#   20,000 - 40,000"
+#   "Senior Developer / Architect 80,000 - 150,000+"
 # Nucamp's 2026 article puts developers higher (junior 30-38k, mid 65-95k, senior/lead 120-180k):
 #   https://www.nucamp.co/blog/cost-of-living-vs-tech-salaries-in-mauritius-in-2026-can-you-actually-afford-it
 BASE_MU = {
@@ -223,13 +224,6 @@ BASE_MU = {
     "senior": (80, 150),
     "staff": (80, 150),  # leads and architects: the "Senior Developer / Architect" line
 }
-# support and administration pay less than development (jobs.mu, the line quoted above)
-IT_SUPPORT_MU = (20, 40)
-IT_SUPPORT_TITLE = re.compile(
-    r"\b(IT (support|officer|technician|help ?desk|operations)|help ?desk|(systems?|network) (administrator|operator)|"
-    r"microsoft 365 administrator|technicien informatique)\b|\badministrat(eur|rice) (syst|r[ée]seau)",
-    re.I,
-)
 
 
 def estimate(
@@ -240,9 +234,7 @@ def estimate(
     '' where there is no published figure for it."""
     if market is MU:
         # no employer or industry adjustment: there is no evidence to base one on
-        band = BASE_MU.get(seniority)
-        if band and seniority in ("junior", "mid", "senior") and IT_SUPPORT_TITLE.search(title):
-            band = IT_SUPPORT_MU
+        band = BASE_MU.get(seniority) if classify.pay_estimable(title) else None
         return rupees(band[0] * 1000, band[1] * 1000) if band else ""
     low, high = BASE.get(seniority, BASE["mid"])
     factor = _company_factor(company, industry) * _place_factor(region)

@@ -197,7 +197,7 @@ def ensure_logos(store: Store, companies: list[dict], result: Result) -> dict[st
 
 def build(
     store: Store, companies: list[dict] | None = None, now: datetime | None = None, workers: int = 8,
-    region: Region = UK,
+    region: Region = UK, estimate_pay: bool = False,
 ) -> Result:
     companies = companies if companies is not None else load_region_companies(region)
     now = now or datetime.now(timezone.utc)
@@ -266,21 +266,20 @@ def build(
 
     if region is MU:
         unique = collapse_remote(unique)
-        with_roles = {listing["company"] for listing in unique}
-        companies = [c for c in companies if not c.get("remote_only") or slugify(c["name"]) in with_roles]
 
     # newest first; roles without a posting date go last
     unique.sort(key=lambda row: row.get("posted_at") or "", reverse=True)
     industry = {entry["id"]: entry["industry"] for entry in entries.values()}
     for row in unique:
-        if row.get("open_to") == "remote":
-            # pay for a worldwide role is not Mauritian pay: show only what is posted
-            row["salary_estimated"] = False
-        elif row.get("salary_estimated") or not row["salary"]:
-            row["salary"] = salary.estimate(
-                row["seniority"], row["category"], row["company"], industry.get(row["company"], ""), row["region"],
-                market=region, title=row["job_title"],
-            )
+        if row.get("salary_estimated") or not row["salary"]:
+            # Mauritius: only on request, and never for a worldwide role, whose pay is not
+            # Mauritian pay. An estimate kept from an earlier sync is dropped too.
+            row["salary"] = ""
+            if region is UK or estimate_pay and row.get("open_to") == "local":
+                row["salary"] = salary.estimate(
+                    row["seniority"], row["category"], row["company"], industry.get(row["company"], ""),
+                    row["region"], market=region, title=row["job_title"],
+                )
             row["salary_estimated"] = bool(row["salary"])
         else:
             row["salary_estimated"] = False
